@@ -276,6 +276,11 @@ impl Notifications {
         notices.into_iter().find(|notice| !self.dismissed(notice))
     }
 
+    #[cfg(test)]
+    pub(super) fn preferences_loaded(&self) -> bool {
+        self.preferences.is_some()
+    }
+
     pub(super) fn floating_bar_enabled(&self) -> bool {
         self.preferences
             .as_ref()

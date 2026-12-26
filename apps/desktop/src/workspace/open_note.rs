@@ -429,6 +429,28 @@ pub(crate) fn summary_has_content(body: &str, title: &str) -> bool {
         .any(has_meaningful_content)
 }
 
+#[cfg(test)]
+fn summary_document_has_body(mut document: Value, title: &str) -> bool {
+    fn blocks(document: &mut Value) -> Option<&mut Vec<Value>> {
+        document.get_mut("content")?.as_array_mut()
+    }
+    if let Some(blocks) = blocks(&mut document)
+        && blocks
+            .first()
+            .is_some_and(|block| block["type"] == "heading")
+    {
+        blocks.remove(0);
+    }
+    let title = title.trim();
+    if !title.is_empty()
+        && first_line_title(&document.to_string()).as_deref() == Some(title)
+        && let Some(blocks) = blocks(&mut document)
+    {
+        blocks.remove(0);
+    }
+    summary_has_content(&document.to_string(), "")
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MenuAction {
     MoveTo,
@@ -2493,6 +2515,18 @@ impl NoteView {
                 .into_any_element(),
             titled,
         ))
+    }
+
+    #[cfg(test)]
+    fn shows_summary_body(&self, editor: &Entity<EditorPane>, cx: &gpui::App) -> bool {
+        let Some(session) = &self.current else {
+            return false;
+        };
+        let editor = editor.read(cx);
+        editor.is_loaded()
+            && editor
+                .document_value()
+                .is_some_and(|document| summary_document_has_body(document, &session.summary.title))
     }
 
     fn open_summary_editor(

@@ -89,6 +89,13 @@ impl ApplicationView {
             .is_some_and(|(phase, ..)| matches!(phase, Phase::Loading | Phase::Listening))
     }
 
+    #[cfg(test)]
+    pub(super) fn meeting_live(&self) -> bool {
+        self.capture_phase().is_some_and(|(phase, ..)| {
+            matches!(phase, Phase::Loading | Phase::Listening | Phase::Finalizing)
+        })
+    }
+
     pub fn dock_phase(&self) -> Phase {
         self.capture_phase()
             .map_or(Phase::Idle, |(phase, ..)| phase)

@@ -770,27 +770,6 @@ fn nearby_event(runtime: &RuntimeHandle) -> Result<desktop_runtime::Reply<Option
     })
 }
 
-fn event_started(runtime: &RuntimeHandle, event: String) -> Result<desktop_runtime::Reply<bool>> {
-    runtime.read(CancellationToken::new(), move |services| async move {
-        let rows = services
-            .executor
-            .execute(
-                "SELECT started_at FROM events WHERE id = ? AND deleted_at IS NULL".into(),
-                vec![json!(event)],
-            )
-            .await
-            .map_err(failure)?;
-        Ok(rows
-            .first()
-            .and_then(|row| {
-                chrono::DateTime::parse_from_rfc3339(&text(row, "started_at"))
-                    .ok()
-                    .map(|dt| dt.with_timezone(&Utc))
-            })
-            .is_some_and(|start| start <= Utc::now()))
-    })
-}
-
 fn meeting_link(
     runtime: &RuntimeHandle,
     event: String,
