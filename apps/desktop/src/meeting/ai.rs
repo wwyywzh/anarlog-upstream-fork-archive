@@ -18,8 +18,6 @@ use super::store::{statement, string};
 mod condense;
 mod kind;
 
-const WELCOME_TRACKING_ID: &str = "anarlog-onboarding-demo-v1";
-
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Part {

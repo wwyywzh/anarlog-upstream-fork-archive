@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use self::{
     apps::{MicApp, NearbyEvent},
     detect::Detection,
-    notify::{Prefs, ReminderEvent, Reminders, Step},
+    notify::{Prefs, Step},
 };
 use crate::{
     meeting::{MeetingServices, capture::Phase, live::LiveState},
@@ -28,7 +28,6 @@ use crate::{
     product::settings::{self, Snapshot},
 };
 
-const REMINDER_INTERVAL: Duration = Duration::from_secs(30);
 const SYNC_POLL: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug)]
@@ -108,7 +107,6 @@ pub struct MeetingAutomation {
     preferences: Option<Arc<Snapshot>>,
     detection: Detection,
     detection_timer: Option<Task<()>>,
-    reminders: Reminders,
     prompting: bool,
     offered: bool,
     triggers: Vec<String>,
@@ -198,7 +196,6 @@ impl MeetingAutomation {
             preferences: None,
             detection: Detection::default(),
             detection_timer: None,
-            reminders: Reminders::default(),
             prompting: false,
             offered: false,
             triggers: Vec::new(),
@@ -457,21 +454,6 @@ impl MeetingAutomation {
             });
         })
         .detach();
-    }
-
-    fn reminder_query(&self) -> Option<Result<desktop_runtime::Reply<Vec<ReminderEvent>>>> {
-        self.prefs()
-            .allows("notification_event")
-            .then(|| reminder_events(&self.runtime))
-    }
-
-    fn remind(&mut self, events: &[ReminderEvent], _: &mut Context<Self>) {
-        if !self.prefs().allows("notification_event") {
-            return;
-        }
-        for notification in self.reminders.due(events, Utc::now()) {
-            self.post(notification);
-        }
     }
 
     fn notification_action(&mut self, key: String, action: Action, cx: &mut Context<Self>) {
@@ -737,45 +719,6 @@ fn text(row: &Value, key: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned()
-}
-
-const NOT_IGNORED: &str = "NOT (e.tracking_id_event <> '' AND EXISTS(
-        SELECT 1 FROM app_settings a,
-            json_each(CASE WHEN json_valid(a.value_json) AND json_type(a.value_json) = 'array' THEN a.value_json ELSE '[]' END) ignored
-        WHERE (a.id = 'ignored_events' AND json_extract(ignored.value,'$.tracking_id') = e.tracking_id_event)
-            OR (a.id = 'ignored_recurring_series' AND e.recurrence_series_id <> '' AND json_extract(ignored.value,'$.id') = e.recurrence_series_id)))";
-
-fn reminder_events(runtime: &RuntimeHandle) -> Result<desktop_runtime::Reply<Vec<ReminderEvent>>> {
-    runtime.read(CancellationToken::new(), move |services| async move {
-        let rows = services
-            .executor
-            .execute(
-                format!(
-                    "SELECT e.id, substr(e.title,1,4096) AS title, e.started_at, substr(e.meeting_link,1,4096) AS meeting_link
-                     FROM events e
-                     WHERE e.deleted_at IS NULL AND e.started_at <> '' AND e.is_all_day = 0
-                        AND julianday(e.started_at) BETWEEN julianday('now','-1 day') AND julianday('now','+1 day')
-                        AND {NOT_IGNORED}
-                     ORDER BY e.started_at, e.id LIMIT 512"
-                ),
-                vec![],
-            )
-            .await
-            .map_err(failure)?;
-        Ok(rows
-            .iter()
-            .filter_map(|row| {
-                Some(ReminderEvent {
-                    id: text(row, "id"),
-                    title: text(row, "title"),
-                    start: chrono::DateTime::parse_from_rfc3339(&text(row, "started_at"))
-                        .ok()
-                        .map(|dt| dt.with_timezone(&Utc))?,
-                    meeting_link: text(row, "meeting_link"),
-                })
-            })
-            .collect())
-    })
 }
 
 fn nearby_event(runtime: &RuntimeHandle) -> Result<desktop_runtime::Reply<Option<NearbyEvent>>> {

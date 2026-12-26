@@ -509,7 +509,7 @@ pub(super) fn options(input: &str, humans: &[Candidate], added: &[Arc<str>]) -> 
 }
 
 pub enum MeetingInfoEvent {
-    OpenContact(Arc<str>),
+    OpenContact,
     DateChanged,
 }
 
@@ -1218,7 +1218,7 @@ impl MeetingInfo {
                 .when(!human.is_empty(), |name| name.cursor_pointer())
                 .on_click(cx.listener(move |_, _, _, cx| {
                     if !human.is_empty() {
-                        cx.emit(MeetingInfoEvent::OpenContact(human.clone()))
+                        cx.emit(MeetingInfoEvent::OpenContact)
                     }
                 })),
             None => name.a11y_text(label.clone()),

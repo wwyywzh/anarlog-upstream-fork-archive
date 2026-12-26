@@ -104,7 +104,6 @@ pub struct NotePicker {
     recent: VecDeque<SessionId>,
     shipping: Option<Arc<StoreJson>>,
     restored: bool,
-    viewer: Option<Arc<str>>,
     active: Option<SessionId>,
     rows: Vec<Row>,
     selected: Option<usize>,
@@ -153,7 +152,6 @@ impl NotePicker {
             recent: VecDeque::new(),
             shipping: crate::shipping_store::ShippingStore::get(cx),
             restored: false,
-            viewer: None,
             active: None,
             rows: Vec::new(),
             selected: None,
@@ -166,15 +164,6 @@ impl NotePicker {
         };
         picker.refilter(false, cx);
         picker
-    }
-
-    pub fn set_viewer(&mut self, viewer: Option<Arc<str>>, cx: &mut Context<Self>) {
-        self.cancel.cancel();
-        self.generation.advance();
-        self.viewer = viewer;
-        self.notes = Arc::from([]);
-        self.entities = Arc::from([]);
-        self.refilter(true, cx);
     }
 
     pub fn remember(&mut self, id: SessionId, cx: &mut Context<Self>) {

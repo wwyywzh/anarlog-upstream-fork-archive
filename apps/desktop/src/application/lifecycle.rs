@@ -89,12 +89,6 @@ impl ApplicationView {
             .is_some_and(|(phase, ..)| matches!(phase, Phase::Loading | Phase::Listening))
     }
 
-    pub(super) fn meeting_live(&self) -> bool {
-        self.capture_phase().is_some_and(|(phase, ..)| {
-            matches!(phase, Phase::Loading | Phase::Listening | Phase::Finalizing)
-        })
-    }
-
     pub fn dock_phase(&self) -> Phase {
         self.capture_phase()
             .map_or(Phase::Idle, |(phase, ..)| phase)
@@ -466,29 +460,6 @@ mod tests {
         })
     }
 
-    fn flush_editor(
-        editor: &gpui::Entity<crate::editor::EditorPane>,
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let flush = cx.update(|cx| editor.update(cx, |editor, _| editor.flush()));
-        let (tx, mut rx) = futures::channel::oneshot::channel();
-        cx.spawn(async move |_| {
-            let _ = tx.send(flush.await);
-        })
-        .detach();
-        wait_until(cx, |_| {
-            rx.try_recv()
-                .ok()
-                .flatten()
-                .transpose()
-                .unwrap()
-                .transpose()
-                .unwrap()
-                .is_some()
-        });
-        wait_until(cx, |cx| !cx.read(|cx| editor.read(cx).is_dirty()));
-    }
-
     static QUIT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     struct DetachedNoteFixture {
@@ -503,67 +474,6 @@ mod tests {
         detached_window: gpui::AnyWindowHandle,
         detached_memo: gpui::Entity<crate::editor::EditorPane>,
         detached_summary: gpui::Entity<crate::editor::EditorPane>,
-    }
-
-    fn verify_editable_and_flush(
-        app: &DetachedNoteFixture,
-        marker: &str,
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let _ = cx.update(|cx| {
-            let _ = cx.update_window(app.main_window, |_, window, cx| {
-                cx.focus_handle().focus(window, cx)
-            });
-            cx.update_window(app.detached_window, |_, window, cx| {
-                cx.focus_handle().focus(window, cx)
-            })
-        });
-        cx.run_until_parked();
-        let memo_tag = format!(" {marker}-memo");
-        let detached_tag = format!(" {marker}-detached");
-        let summary_tag = format!(" {marker}-summary");
-        assert!(try_edit(app.main_window, &app.main_memo, &memo_tag, cx));
-        flush_editor(&app.main_memo, cx);
-        wait_until(cx, |cx| {
-            cx.read(|cx| {
-                app.detached_memo
-                    .read(cx)
-                    .init
-                    .document
-                    .body
-                    .contains(memo_tag.trim())
-            })
-        });
-        assert!(try_edit(
-            app.detached_window,
-            &app.detached_memo,
-            &detached_tag,
-            cx
-        ));
-        flush_editor(&app.detached_memo, cx);
-        wait_until(cx, |cx| {
-            cx.read(|cx| {
-                app.main_memo
-                    .read(cx)
-                    .init
-                    .document
-                    .body
-                    .contains(detached_tag.trim())
-            })
-        });
-        assert!(try_edit(
-            app.main_window,
-            &app.main_summary,
-            &summary_tag,
-            cx
-        ));
-        flush_editor(&app.main_summary, cx);
-        wait_until(cx, |cx| {
-            cx.read(|cx| {
-                let note = app.app_entity.read(cx).workspace.read(cx).note().read(cx);
-                !note.has_unsaved_title(cx) && !note.has_unsaved_summary(cx)
-            })
-        });
     }
 
     fn open_app_with_detached_note(cx: &mut gpui::TestAppContext) -> DetachedNoteFixture {

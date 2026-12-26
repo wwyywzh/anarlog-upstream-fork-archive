@@ -1945,37 +1945,6 @@ fn oauth_error_detail(body: &Value) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-fn oauth_error_code(body: &Value) -> &'static str {
-    const CODES: &[&str] = &[
-        "invalid_grant",
-        "invalid_request",
-        "invalid_client",
-        "invalid_scope",
-        "invalid_token",
-        "unauthorized_client",
-        "unsupported_grant_type",
-        "access_denied",
-        "invalid_request_error",
-        "authentication_error",
-        "permission_error",
-        "not_found_error",
-        "refresh_token_expired",
-        "refresh_token_reused",
-        "refresh_token_invalidated",
-    ];
-    let error = &body["error"];
-    [
-        error.as_str(),
-        error["code"].as_str(),
-        body["code"].as_str(),
-        error["type"].as_str(),
-    ]
-    .into_iter()
-    .flatten()
-    .find_map(|code| CODES.iter().copied().find(|known| *known == code))
-    .unwrap_or("other")
-}
-
 fn oauth_error_message(body: &Value, fallback: &str) -> String {
     oauth_error_detail(body).unwrap_or_else(|| fallback.to_owned())
 }

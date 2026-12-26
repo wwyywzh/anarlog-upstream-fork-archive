@@ -290,15 +290,12 @@ impl LibraryView {
         self.rebuild(true, cx);
     }
 
+    #[cfg(test)]
     pub fn set_events(&mut self, events: EventWindow, cx: &mut Context<Self>) {
         if self.events != events {
             self.events = events;
             self.rebuild(false, cx);
         }
-    }
-
-    pub fn today(&self) -> chrono::NaiveDate {
-        local_time(Utc::now(), self.timezone).date_naive()
     }
 
     pub fn tick(&mut self, cx: &mut Context<Self>) -> std::time::Duration {
@@ -428,13 +425,6 @@ impl LibraryView {
 
     pub fn opening(&self) -> bool {
         self.opening.is_some()
-    }
-
-    pub fn set_opening(&mut self, event: Option<Arc<str>>, cx: &mut Context<Self>) {
-        if self.opening != event {
-            self.opening = event;
-            cx.notify();
-        }
     }
 
     pub fn set_recording(&mut self, id: SessionId, active: bool, cx: &mut Context<Self>) {

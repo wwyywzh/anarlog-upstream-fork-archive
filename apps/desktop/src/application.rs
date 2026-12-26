@@ -108,7 +108,6 @@ pub struct ApplicationView {
     startup_error: Option<String>,
     services: Option<MeetingServices>,
     native: Option<NativeServices>,
-    storage_root: PathBuf,
     editor_vault: PathBuf,
     writers_paused: bool,
     activities_frozen: Option<retention::Freeze>,
@@ -141,10 +140,6 @@ impl ApplicationView {
         &self.workspace
     }
 
-    pub(super) fn background_cancel(&self) -> desktop_runtime::CancellationToken {
-        self.background_cancel.child_token()
-    }
-
     pub fn new(
         runtime: RuntimeHandle,
         ready: Reply<()>,
@@ -152,7 +147,6 @@ impl ApplicationView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let storage_root = storage.root.clone();
         let profile = storage.root.clone();
         let shipping_store = storage.shipping_store();
         cx.set_global(crate::shipping_store::ShippingStore(shipping_store.clone()));
@@ -595,7 +589,6 @@ impl ApplicationView {
             startup_error: None,
             services: None,
             native: None,
-            storage_root,
             editor_vault,
             writers_paused: false,
             activities_frozen: None,

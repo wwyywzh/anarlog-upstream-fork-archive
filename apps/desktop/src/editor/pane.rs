@@ -289,8 +289,6 @@ pub struct EditorPane {
     pending_attachment_backup_focus: Option<PendingAttachmentBackupFocus>,
     device_cloud_sync_enabled: Option<bool>,
     attachment_import: AttachmentImportState,
-    #[cfg(test)]
-    attachment_tasks_pending: usize,
     pub(super) find: Option<Found>,
     pub(super) changes: Option<ChangeMarks>,
     find_center: Option<usize>,
@@ -320,16 +318,6 @@ pub struct EditorPane {
 struct CachedAttachmentPreview {
     generation: u64,
     result: Result<super::AttachmentPreview, super::AttachmentPreviewError>,
-}
-
-impl CachedAttachmentPreview {
-    #[cfg(test)]
-    fn backup(&self) -> Option<&super::AttachmentCloudBackup> {
-        match &self.result {
-            Ok(preview) => preview.backup.as_ref(),
-            Err(error) => error.backup.as_ref(),
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -597,8 +585,6 @@ impl EditorPane {
             pending_attachment_backup_focus: None,
             device_cloud_sync_enabled: Some(false),
             attachment_import: AttachmentImportState::default(),
-            #[cfg(test)]
-            attachment_tasks_pending: 0,
             find: None,
             changes: None,
             find_center: None,
@@ -924,8 +910,6 @@ impl EditorPane {
             pending_attachment_backup_focus: None,
             device_cloud_sync_enabled,
             attachment_import: AttachmentImportState::default(),
-            #[cfg(test)]
-            attachment_tasks_pending: 0,
             find: None,
             changes: None,
             find_center: None,
@@ -2408,18 +2392,6 @@ impl EditorPane {
         true
     }
 
-    #[cfg(test)]
-    pub(crate) fn undo_for_test(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(model) = &mut self.model else {
-            return false;
-        };
-        let before = model.revision;
-        let result = model.undo();
-        let ok = result.is_ok();
-        self.edited(before, result, cx);
-        ok
-    }
-
     pub fn backend(&self) -> EditorBackend {
         self.backend
     }
@@ -2802,6 +2774,7 @@ impl EditorPane {
                 && NoteHolds::held(cx, &self.init.session_id))
     }
 
+    #[cfg(test)]
     pub(crate) fn is_loaded(&self) -> bool {
         match self.backend {
             EditorBackend::LocalJournal => self.model.is_some() && self.journal.is_some(),
@@ -3606,11 +3579,6 @@ impl EditorPane {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn pending_attachment_preview(&self) -> Option<&super::AttachmentPreview> {
-        self.pending_attachment_previews().first()
-    }
-
     fn retain_pending_attachments(&mut self, epoch: u64, previews: Vec<super::AttachmentPreview>) {
         if self.is_remotely_deleted() {
             self.attachment_import.pending_insert = None;
@@ -3631,11 +3599,6 @@ impl EditorPane {
                 *slot = Some((epoch, previews));
             }
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn has_pending_attachment_tasks(&self) -> bool {
-        self.attachment_tasks_pending > 0
     }
 
     fn attachment_generation(&self) -> u64 {
@@ -3668,10 +3631,6 @@ impl EditorPane {
         let job = cx
             .background_executor()
             .spawn(async move { service.resolve_preview(session, request_id, cancel).await });
-        #[cfg(test)]
-        {
-            self.attachment_tasks_pending += 1;
-        }
         cx.spawn(async move |entity, cx| {
             let preview = job.await;
             let _ = entity.update(cx, |this, cx| {
@@ -3680,56 +3639,9 @@ impl EditorPane {
                     this.cache_attachment_preview(id, resolve_generation, preview);
                     cx.notify();
                 }
-                #[cfg(test)]
-                {
-                    this.attachment_tasks_pending = this.attachment_tasks_pending.saturating_sub(1);
-                }
             });
         })
         .detach();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn attachment_backup_state(
-        &self,
-        id: &str,
-    ) -> Option<&super::AttachmentCloudBackup> {
-        self.attachment_previews
-            .get(id)
-            .and_then(CachedAttachmentPreview::backup)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn attachment_backup_pending(&self, id: &str) -> bool {
-        self.attachment_backup_pending.contains(id)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn rendered_attachment_backup_focus_handles(&self) -> Vec<FocusHandle> {
-        let rendered = self.rendered_attachment_backup_controls.borrow();
-        let mut ids: Vec<u64> = rendered.iter().copied().collect();
-        ids.sort_unstable();
-        ids.into_iter()
-            .filter_map(|id| self.attachment_backup_focuses.get(&id).cloned())
-            .collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn document_attachment_node_ids(&self) -> Vec<u64> {
-        self.model
-            .as_ref()
-            .map(|model| {
-                collect_document_attachments(&model.document)
-                    .into_iter()
-                    .map(|target| target.node_id)
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn attachment_backup_focus_handle(&self, node_id: u64) -> Option<FocusHandle> {
-        self.attachment_backup_focuses.get(&node_id).cloned()
     }
 
     pub(super) fn is_attachment_backup_focused(&self, window: &Window) -> bool {
@@ -3738,10 +3650,6 @@ impl EditorPane {
                 .attachment_backup_focuses
                 .values()
                 .any(|handle| handle.is_focused(window))
-    }
-
-    fn is_cloud_sync_enabled(&self, _cx: &App) -> bool {
-        false
     }
 
     fn can_manage_cloud_backup_base(&self, _cx: &App) -> bool {
@@ -3844,10 +3752,6 @@ impl EditorPane {
             }
             Ok(Some(true))
         });
-        #[cfg(test)]
-        {
-            self.attachment_tasks_pending += 1;
-        }
         cx.spawn(async move |entity, cx| {
             let result = job.await;
             let _ = entity.update(cx, |this, cx| {
@@ -3869,10 +3773,6 @@ impl EditorPane {
                         }
                     }
                     cx.notify();
-                }
-                #[cfg(test)]
-                {
-                    this.attachment_tasks_pending = this.attachment_tasks_pending.saturating_sub(1);
                 }
             });
         })

@@ -751,16 +751,6 @@ impl AttachmentService {
         Ok(false)
     }
 
-    fn forget_backup_states(&self, session: &SessionId) {
-        let next = GLOBAL_SYNC_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
-        self.ready_cache
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .retain(|(cached_session, _, entry_gen), _| {
-                cached_session != session && *entry_gen >= next
-            });
-    }
-
     async fn import_source_with_max_bytes(
         &self,
         session: SessionId,

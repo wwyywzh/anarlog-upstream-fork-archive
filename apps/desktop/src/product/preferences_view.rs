@@ -28,17 +28,6 @@ use super::{
 };
 use crate::ui::a11y::Accessible;
 
-pub(crate) const GENERAL_SETTINGS_KEYS: &[&str] = &[
-    "autostart",
-    "floating_bar_enabled",
-    "show_app_in_dock",
-    "show_tray_icon",
-    "notification_detect",
-    "consent_auto_send_chat",
-    "capture_meeting_chat",
-    "capture_shared_screens",
-];
-
 const WATCH_RETRY: Duration = Duration::from_secs(2);
 
 type OnSelect = Rc<dyn Fn(&mut PreferencesView, String, &mut Context<PreferencesView>)>;

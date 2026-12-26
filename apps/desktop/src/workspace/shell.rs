@@ -115,7 +115,6 @@ pub struct WorkspaceView {
     starting: Option<SessionId>,
     reload_waiting: bool,
     pub(super) route_content: Option<(Route, AnyView)>,
-    pub(super) title_bar: Option<AnyView>,
     pub(super) native_startup: Option<Result<(), SharedString>>,
     pub(crate) startup_retry: FocusHandle,
     pub(super) pin_persistence: bool,
@@ -285,7 +284,6 @@ impl WorkspaceView {
             .into();
         note.update(cx, |note, _| note.set_title_bar(leading.clone()));
         folders.update(cx, |folders, _| folders.set_title_bar(leading.clone()));
-        let title_bar = Some(leading);
         let chat = cx.new(|cx| ChatView::new(context.runtime.clone(), workspace, cx));
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -470,7 +468,6 @@ impl WorkspaceView {
             starting: None,
             reload_waiting: false,
             route_content: None,
-            title_bar,
             native_startup: None,
             startup_retry: cx.focus_handle().tab_stop(true),
             pin_persistence: false,
@@ -718,10 +715,6 @@ impl WorkspaceView {
             .update(cx, |note, cx| note.set_content(session_id, content, cx));
     }
 
-    pub(crate) fn title_bar(&self) -> Option<AnyView> {
-        self.title_bar.clone()
-    }
-
     pub fn set_route_content(&mut self, route: Route, content: AnyView, cx: &mut Context<Self>) {
         if self
             .navigation
@@ -887,30 +880,6 @@ impl WorkspaceView {
                 .map(|tab| tab.route.clone()),
             Navigate::History(forward) => self.navigation.history_target(*forward),
         }
-    }
-
-    pub(super) fn close_current(&mut self, cx: &mut Context<Self>) {
-        let Some(slot) = self.navigation.active else {
-            return;
-        };
-        if !self.may_leave(Leave::Navigate, cx) {
-            return;
-        }
-        self.navigation.close(slot);
-        if self.navigation.tabs.is_empty() {
-            self.navigation.open(Route::Home, true, false);
-        }
-        let Some(active) = self.navigation.active else {
-            return;
-        };
-        match self.navigation.current().map(|tab| tab.route.clone()) {
-            Some(Route::Session(id)) => {
-                self.pending = Some(Navigate::Select(active));
-                self.note.update(cx, |note, cx| note.open(id, cx));
-            }
-            _ => self.sync_route(cx),
-        }
-        cx.notify();
     }
 
     pub(super) fn navigate(&mut self, intent: Navigate, cx: &mut Context<Self>) {

@@ -1,7 +1,6 @@
 mod auto_title;
 mod export_modal;
 mod header;
-mod home;
 mod meeting_info;
 pub(super) mod meeting_records;
 mod memo;
@@ -189,7 +188,6 @@ pub struct NoteView {
     memo_saved: Option<Subscription>,
     folder_picker: Entity<FolderPicker>,
     folder_open: bool,
-    home: home::HomeState,
     clock: Clock,
     day: Option<chrono::NaiveDate>,
     floating_bar_enabled: bool,
@@ -267,7 +265,6 @@ struct Details {
     participants: usize,
     is_welcome: Option<bool>,
     lock_row: Option<(&'static str, &'static str, bool)>,
-    home: home::Home,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -277,6 +274,7 @@ enum NoteTab {
     Transcript,
 }
 
+#[cfg(test)]
 fn value_has_non_empty_text(node: &Value) -> bool {
     node.get("text")
         .and_then(Value::as_str)
@@ -431,31 +429,9 @@ pub(crate) fn summary_has_content(body: &str, title: &str) -> bool {
         .any(has_meaningful_content)
 }
 
-fn summary_document_has_body(mut document: Value, title: &str) -> bool {
-    fn blocks(document: &mut Value) -> Option<&mut Vec<Value>> {
-        document.get_mut("content")?.as_array_mut()
-    }
-    if let Some(blocks) = blocks(&mut document)
-        && blocks
-            .first()
-            .is_some_and(|block| block["type"] == "heading")
-    {
-        blocks.remove(0);
-    }
-    let title = title.trim();
-    if !title.is_empty()
-        && first_line_title(&document.to_string()).as_deref() == Some(title)
-        && let Some(blocks) = blocks(&mut document)
-    {
-        blocks.remove(0);
-    }
-    summary_has_content(&document.to_string(), "")
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MenuAction {
     MoveTo,
-    Home,
     VersionHistory,
     Listen { start: bool },
     Retranscribe,
@@ -739,7 +715,6 @@ impl NoteView {
             memo_saved: None,
             folder_picker,
             folder_open: false,
-            home: Default::default(),
             clock: Clock::default(),
             day: None,
             floating_bar_enabled: true,
@@ -1010,7 +985,6 @@ impl NoteView {
         self.player = None;
         self.picker = None;
         self.versions.reset();
-        self.home = Default::default();
     }
 
     fn restore_title(&mut self, cx: &mut Context<Self>) {
@@ -1260,9 +1234,8 @@ impl NoteView {
                 FROM (SELECT * FROM session_documents WHERE session_id = s.id
                   AND kind IN ('summary', 'template_output') AND deleted_at IS NULL
                   ORDER BY sort_order, id) d
-               ) AS summaries,
-               {home}
-             FROM ({info}) s", home = home::HOME_SQL, info = meeting_info::INFO_QUERY),
+               ) AS summaries
+             FROM ({info}) s", info = meeting_info::INFO_QUERY),
             vec![json!(id)],
         );
         self.details_task = Some(cx.spawn(async move |this, cx| {
@@ -1368,7 +1341,6 @@ impl NoteView {
             participants: event["participants"].as_array().map_or(0, Vec::len),
             is_welcome: Some(event["tracking_id"].as_str() == Some("anarlog-onboarding-demo-v1")),
             lock_row: self.details.lock_row,
-            home: home::Home::parse(row["home"].as_str()),
             event_ended: row["event_json"]
                 .as_str()
                 .and_then(|event| serde_json::from_str::<Value>(event).ok())
@@ -1455,11 +1427,6 @@ impl NoteView {
             window,
             cx,
         ))
-    }
-
-    #[cfg(test)]
-    pub(super) fn memo_editor_for_test(&self) -> Option<Entity<EditorPane>> {
-        self.memo_editor()
     }
 
     pub fn dirty_memo(&self, cx: &gpui::App) -> Option<(SessionId, Entity<EditorPane>)> {
@@ -1755,16 +1722,12 @@ impl NoteView {
             .flatten()
             .collect(),
             self.recording_menu_items(cx),
-            [
-                self.home_menu_item(cx),
-                Some(MenuItem::new(
-                    Export,
-                    "editor/FileDownloadIcon.svg",
-                    crate::i18n::t("Export", cx),
-                )),
-            ]
+            [MenuItem::new(
+                Export,
+                "editor/FileDownloadIcon.svg",
+                crate::i18n::t("Export", cx),
+            )]
             .into_iter()
-            .flatten()
             .collect(),
             [
                 (!self.standalone).then(|| {
@@ -1848,7 +1811,7 @@ impl NoteView {
         let handle = self.window;
         let info = cx.new(|cx| MeetingInfo::new(runtime, session, clock, handle, cx));
         let subscription = cx.subscribe(&info, |this, _, event, cx| match event {
-            MeetingInfoEvent::OpenContact(_) => {
+            MeetingInfoEvent::OpenContact => {
                 this.meeting_info = None;
                 cx.notify();
             }
@@ -2373,7 +2336,6 @@ impl NoteView {
                 }
             }
             MenuAction::Lock => super::note_lock::toggle_from_menu(id, cx),
-            MenuAction::Home => self.choose_home(cx),
             MenuAction::MoveTo | MenuAction::AlwaysOnTop => {}
         }
     }
@@ -2531,17 +2493,6 @@ impl NoteView {
                 .into_any_element(),
             titled,
         ))
-    }
-
-    fn shows_summary_body(&self, editor: &Entity<EditorPane>, cx: &gpui::App) -> bool {
-        let Some(session) = &self.current else {
-            return false;
-        };
-        let editor = editor.read(cx);
-        editor.is_loaded()
-            && editor
-                .document_value()
-                .is_some_and(|document| summary_document_has_body(document, &session.summary.title))
     }
 
     fn open_summary_editor(
@@ -4058,7 +4009,6 @@ impl Render for NoteView {
                 |view, modal| view.child(modal),
             )
             .children(self.history_dialog(colors, window, cx))
-            .children(self.home_dialog(colors, window, cx))
     }
 }
 

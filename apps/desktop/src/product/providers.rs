@@ -50,47 +50,6 @@ fn compare_and_set(key: &str, value: &Value, original: Option<&str>) -> Transact
     }
 }
 
-async fn uses_hosted_llm(
-    services: &ProviderServices,
-    preferences: &crate::meeting::config::Preferences,
-) -> bool {
-    let provider = preferences.text("current_llm_provider");
-    if provider == "scaleway" {
-        return false;
-    }
-    if provider.is_empty() || preferences.text("current_llm_model").is_empty() {
-        return true;
-    }
-    if provider == "local" {
-        return false;
-    }
-    let Some(info) = provider_catalog::LLM
-        .iter()
-        .find(|info| info.id == provider)
-    else {
-        return true;
-    };
-    let blocked = |base: &str, key: &str| {
-        info.needs_base_url && base.trim().is_empty() || info.needs_api_key && key.trim().is_empty()
-    };
-    if !blocked(info.base_url, "") {
-        return false;
-    }
-    let config = preferences.provider(ProviderKind::Llm, &provider);
-    let base = config["base_url"]
-        .as_str()
-        .filter(|base| !base.is_empty())
-        .unwrap_or(info.base_url)
-        .to_owned();
-    match (services.secret)(ProviderKind::Llm, provider).await {
-        Ok(key) => blocked(
-            &base,
-            &key.unwrap_or_else(|| config["api_key"].as_str().unwrap_or_default().into()),
-        ),
-        Err(_) => true,
-    }
-}
-
 #[derive(Clone, Default)]
 struct Snapshot {
     values: BTreeMap<String, String>,

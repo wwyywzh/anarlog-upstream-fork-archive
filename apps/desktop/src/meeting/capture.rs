@@ -513,10 +513,8 @@ impl ActiveCapture {
             retirer: self.persistence.retirer(),
             transcript: self.transcript.clone(),
             retained: self.retention != Retention::Never,
-            duration_seconds: self.capture_start.elapsed().as_secs(),
-            provider: self.provider.clone(),
             transcription: self.transcription.clone(),
-            stopped_at: self.stopped_at.unwrap_or_else(Instant::now),
+            #[cfg(test)]
             first_transcript_latency: self
                 .live_at
                 .zip(self.first_final_at)
@@ -573,10 +571,8 @@ struct FinishSnapshot {
     retirer: PersistenceRetirer,
     transcript: Arc<str>,
     retained: bool,
-    duration_seconds: u64,
-    provider: Arc<str>,
     transcription: Transcription,
-    stopped_at: Instant,
+    #[cfg(test)]
     first_transcript_latency: Option<Duration>,
     repair: RepairContext,
     audio_locks: super::retention::SessionAudioLocks,
@@ -735,6 +731,7 @@ enum Event {
     },
     Finalizing,
     Inactive,
+    #[cfg(test)]
     NewerStart,
     Finished(Result<(Arc<str>, Option<u64>)>),
     Failed(ServiceError),
@@ -838,6 +835,7 @@ impl State {
         }
     }
 
+    #[cfg(test)]
     fn claim(&mut self, session: &SessionId) -> Result<()> {
         let requested = self
             .requested
@@ -1024,6 +1022,7 @@ impl State {
             (Stage::Finalizing | Stage::SavingInBackground, Event::Inactive) => {
                 return Some(Effect::Finish(self.capture(capture_id)?.finish_snapshot()));
             }
+            #[cfg(test)]
             (Stage::Finalizing, Event::NewerStart) => {
                 let active = self.take_front();
                 self.finishing.push(active);
@@ -1090,9 +1089,12 @@ impl State {
                 self.changed(Default::default());
                 return matches!(stage, Stage::Starting | Stage::Listening).then_some(Effect::Stop);
             }
-            (Stage::Starting | Stage::Listening, Event::NewerStart | Event::Finished(Ok(_)))
-            | (Stage::Finalizing | Stage::SavingInBackground, Event::Finalizing)
-            | (Stage::SavingInBackground, Event::NewerStart) => {
+            (Stage::Starting | Stage::Listening, Event::Finished(Ok(_)))
+            | (Stage::Finalizing | Stage::SavingInBackground, Event::Finalizing) => {
+                tracing::debug!(?stage, "ignored a capture event its stage doesn't take");
+            }
+            #[cfg(test)]
+            (Stage::Starting | Stage::Listening | Stage::SavingInBackground, Event::NewerStart) => {
                 tracing::debug!(?stage, "ignored a capture event its stage doesn't take");
             }
         }
@@ -5558,39 +5560,6 @@ AudioOnlyLost + AudioBack -> AudioOnly { setup: Provider, lost: None }, repair c
         runtime.shutdown().await.unwrap();
     }
 
-    async fn serve_unavailable_provider() -> (String, tokio::task::JoinHandle<()>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let task = tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                let mut request = Vec::new();
-                let mut buffer = [0; 4096];
-                loop {
-                    let count = stream.read(&mut buffer).await.unwrap();
-                    request.extend_from_slice(&buffer[..count]);
-                    let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
-                    let complete = text.find("\r\n\r\n").is_some_and(|end| {
-                        let length = text[..end]
-                            .lines()
-                            .find_map(|line| line.strip_prefix("content-length:"))
-                            .map_or(0, |value| value.trim().parse::<usize>().unwrap());
-                        request.len() >= end + 4 + length
-                    });
-                    if count == 0 || complete {
-                        break;
-                    }
-                }
-                stream
-                    .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                    .await
-                    .unwrap();
-            }
-        });
-        (url, task)
-    }
-
     async fn serve_transcribing_provider() -> (String, tokio::task::JoinHandle<()>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -7632,7 +7601,6 @@ async fn start(
 
 pub(super) struct PreparedCapture {
     pub(super) started: u64,
-    pub(super) has_calendar_event: bool,
     pub(super) inherited: Vec<CaptureTarget>,
     pub(super) previous_marker: Option<String>,
     pub(super) preserve_existing_archive: bool,
@@ -7698,10 +7666,9 @@ pub(super) async fn prepare_at(
     let existing_archive = config.params.preserve_existing_archive;
     let audio_only = config.setup.is_some();
     runtime.submit(move |services| async move {
-        let rows = services.executor.execute("SELECT owner_user_id, created_at, (COALESCE(event_id, '') <> '') AS has_event_id FROM sessions WHERE id = ? AND deleted_at IS NULL AND (locked = 0 OR id IN (SELECT value FROM json_each(?)))".into(), vec![json!(session), super::access::param()]).await.map_err(failure)?;
+        let rows = services.executor.execute("SELECT owner_user_id, created_at FROM sessions WHERE id = ? AND deleted_at IS NULL AND (locked = 0 OR id IN (SELECT value FROM json_each(?)))".into(), vec![json!(session), super::access::param()]).await.map_err(failure)?;
         let row = rows.first().ok_or(ServiceError::Conflict)?;
         let owner = string(row, "owner_user_id")?;
-        let has_event_id = row["has_event_id"].as_i64().unwrap_or(0) != 0;
         let pending = services
             .executor
             .execute(
@@ -7794,7 +7761,6 @@ pub(super) async fn prepare_at(
         ]).await.map_err(failure)?;
         Ok(PreparedCapture {
             started: started as u64,
-            has_calendar_event: has_event_id,
             inherited,
             previous_marker,
             preserve_existing_archive,

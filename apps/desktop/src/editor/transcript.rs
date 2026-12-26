@@ -59,7 +59,6 @@ pub struct TranscriptView {
     transcript_revisions: HashMap<Arc<str>, i64>,
     latest_transcript: Option<Arc<str>>,
     self_identity: SelfIdentity,
-    viewer: Option<Arc<str>>,
     speaker_context: Option<SpeakerContext>,
     latest_started_at: i64,
     sole_remote: Option<RenderTranscriptHuman>,
@@ -257,8 +256,7 @@ fn editor_watch_state(
 
 impl TranscriptView {
     pub fn new(runtime: RuntimeHandle, session: SessionId, cx: &mut Context<Self>) -> Self {
-        let viewer = None;
-        let watch = Self::watch(&runtime, &session, viewer.as_ref(), cx);
+        let watch = Self::watch(&runtime, &session, None, cx);
         let live = LiveState::global(cx);
         let observe = live.as_ref().map(|live| {
             cx.observe(live, |this, _, cx| {
@@ -278,7 +276,6 @@ impl TranscriptView {
             transcript_revisions: HashMap::new(),
             latest_transcript: None,
             self_identity: SelfIdentity::default(),
-            viewer,
             speaker_context: None,
             latest_started_at: 0,
             sole_remote: None,

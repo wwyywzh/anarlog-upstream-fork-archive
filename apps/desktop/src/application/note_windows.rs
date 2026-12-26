@@ -26,9 +26,10 @@ impl ApplicationView {
                 }
                 _ => {}
             }),
-            cx.subscribe(view, |this, _, event: &EditorRequest, cx| match event {
-                EditorRequest::OpenSession(id) => this.open_note_window(id.clone().into(), cx),
-                _ => {}
+            cx.subscribe(view, |this, _, event: &EditorRequest, cx| {
+                if let EditorRequest::OpenSession(id) = event {
+                    this.open_note_window(id.clone().into(), cx);
+                }
             }),
             cx.subscribe(view, |this, _, event: &WorkspaceEvent, cx| {
                 if matches!(
