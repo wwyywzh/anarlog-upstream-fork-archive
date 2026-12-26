@@ -109,7 +109,7 @@ pub fn browser_command() -> String {
     if cfg!(windows) {
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
         format!(
-            "{}/System32/cmd.exe /d /c rem %s",
+            "{}/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -Command exit 0 # %s",
             root.replace('\\', "/")
         )
     } else {
