@@ -74,30 +74,13 @@ fn main() -> anyhow::Result<()> {
             (storage, locations.database(), root)
         }
     };
-    #[cfg(target_os = "macos")]
-    let Some(_instance) =
-        desktop_gpui::platform::macos_instance::claim(&storage.database_dir, package::channel())
-            .inspect_err(|error| {
-                let language = desktop_gpui::application::saved_language(&database);
-                rfd::MessageDialog::new()
-                    .set_level(rfd::MessageLevel::Error)
-                    .set_title(desktop_gpui::i18n::t_static(
-                        &language,
-                        "Anarlog can't open your notes yet",
-                    ))
-                    .set_description(desktop_gpui::i18n::t_for(&language, &error.to_string()))
-                    .show();
-            })?
-    else {
-        return Ok(());
-    };
     let fmt_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
     tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer().with_filter(fmt_filter))
         .init();
     let events = NativeEvents::default();
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[cfg(target_os = "windows")]
     let Some(instance) = desktop_gpui::platform::single_instance::claim(&storage.root, &[], {
         let events = events.clone();
         move |urls| events.relaunched(urls)
@@ -246,7 +229,7 @@ fn main() -> anyhow::Result<()> {
         }
         cx.activate(true);
     });
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[cfg(target_os = "windows")]
     drop(instance);
     desktop_gpui::platform::windows::run_requested_restart()?;
     Ok(())
