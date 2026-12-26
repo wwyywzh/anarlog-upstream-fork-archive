@@ -617,6 +617,8 @@ impl ApplicationView {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[tokio::test]

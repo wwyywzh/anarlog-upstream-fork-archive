@@ -1646,7 +1646,7 @@ impl ApplicationView {
                 },
                 route,
                 local,
-                Scope::default(),
+                crate::product::services::Scope::default(),
                 window,
                 cx,
             )
@@ -1681,6 +1681,19 @@ impl ApplicationView {
             || matches!(self.workspace.read(cx).current_route(), Route::Settings(_));
         self.workspace
             .update(cx, |workspace, cx| workspace.fit_page(settings, window, cx));
+    }
+
+    pub(super) fn main_window_hidden(&mut self, cx: &mut Context<Self>) {
+        if let Some(product) = &self.product {
+            product.update(cx, |product, cx| product.cancel_shortcut_capture(cx));
+        }
+    }
+
+    pub(super) fn sync_product_window_hidden(&self, cx: &mut Context<Self>) {
+        let hidden = !self.main_window_active;
+        if let Some(product) = &self.product {
+            product.update(cx, |product, cx| product.set_main_window_hidden(hidden, cx));
+        }
     }
 
     fn leave_product(&mut self, route: Route, cx: &mut Context<Self>) {
