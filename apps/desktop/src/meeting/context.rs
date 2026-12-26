@@ -781,20 +781,8 @@ mod tests {
         )
         .await;
         sql(
-            "UPDATE app_settings SET value_json = '\"tpl-global\"' WHERE id = 'selected_template_id'",
+            "UPDATE app_settings SET value_json = '\"tpl-legacy\"' WHERE id = 'selected_template_id'",
             vec![],
-        )
-        .await;
-        sql(
-            "INSERT OR REPLACE INTO app_settings (id,value_json) VALUES
-             ('recurring_series_templates', ?)",
-            vec![json!(
-                json!([
-                    {"series_id": "legacy-sync", "template_id": "tpl-legacy"},
-                    {"series_id": "corrupt-sync", "template_id": "tpl-corrupt"},
-                ])
-                .to_string()
-            )],
         )
         .await;
         sql(
@@ -809,7 +797,7 @@ mod tests {
             load_summary(&runtime, SessionId("s-legacy".into()), None, None, false)
                 .await
                 .unwrap()
-                .expect("legacy series template context");
+                .expect("legacy template context");
         let legacy_tpl = legacy_ctx.user.template.expect("legacy template");
         assert_eq!(legacy_tpl.title, "Legacy Series");
         assert_eq!(legacy_tpl.sections.len(), 1);
@@ -819,19 +807,17 @@ mod tests {
             Some("Topics")
         );
 
-        let (_, corrupt_fallback_ctx) =
-            load_summary(&runtime, SessionId("s-corrupt".into()), None, None, false)
-                .await
-                .unwrap()
-                .expect("corrupt implicit template falls back to global default");
-        assert_eq!(
-            corrupt_fallback_ctx
-                .user
-                .template
-                .as_ref()
-                .map(|template| template.title.as_str()),
-            Some("Global")
-        );
+        let (_, corrupt_fallback_ctx) = load_summary(
+            &runtime,
+            SessionId("s-corrupt".into()),
+            None,
+            Some(Some("tpl-corrupt".into())),
+            false,
+        )
+        .await
+        .unwrap()
+        .expect("corrupt template returns no template");
+        assert!(corrupt_fallback_ctx.user.template.is_none());
 
         sql(
             "INSERT INTO templates (id,title,description,sections_json) VALUES

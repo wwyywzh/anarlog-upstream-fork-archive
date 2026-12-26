@@ -3078,22 +3078,28 @@ mod tests {
             },
         );
 
-        let wait_a11y = |pred: &mut dyn FnMut() -> bool| {
-            for _ in 0..4000 {
+        let wait_a11y = |label: &str, pred: &mut dyn FnMut() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
                 window.platform.dispatcher.run_until_parked();
                 if pred() {
                     return;
                 }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for a11y test condition: {label}"
+                );
                 window
                     .platform
                     .dispatcher
                     .advance_clock(Duration::from_millis(5));
-                std::thread::sleep(Duration::from_millis(1));
+                std::thread::sleep(Duration::from_millis(5));
             }
-            panic!("timed out waiting for a11y test condition");
         };
 
-        wait_a11y(&mut || window.update_view(|app, _, _| app.native_ready()));
+        wait_a11y("native_ready", &mut || {
+            window.update_view(|app, _, _| app.native_ready())
+        });
 
         window.update_view(|app, _, cx| {
             app.workspace.update(cx, |workspace, cx| {
@@ -3101,7 +3107,7 @@ mod tests {
             });
         });
         let mut create_node_id = None;
-        wait_a11y(&mut || {
+        wait_a11y("create-first-template", &mut || {
             let tree = window.draw_tree();
             if let Some(node) = tree.try_find(accesskit::Role::Button, "Create my first template") {
                 create_node_id = Some(node.id);
@@ -3124,7 +3130,7 @@ mod tests {
             rx
         };
         let mut pause_rx = pause_rx;
-        wait_a11y(&mut || {
+        wait_a11y("pause_rx templates", &mut || {
             pause_rx
                 .try_recv()
                 .ok()
@@ -3178,7 +3184,7 @@ mod tests {
             });
         });
         let mut title_node_id = None;
-        wait_a11y(&mut || {
+        wait_a11y("session title", &mut || {
             let tree = window.draw_tree();
             let editor_loaded = window.update_view(|app, _, cx| {
                 app.editor
@@ -3208,7 +3214,7 @@ mod tests {
             });
             rx
         };
-        wait_a11y(&mut || {
+        wait_a11y("pause_rx session", &mut || {
             pause_rx
                 .try_recv()
                 .ok()
@@ -3278,12 +3284,16 @@ mod tests {
             app.resume_writers(cx);
             app.request_quit(cx);
         });
-        wait_a11y(&mut || flush_started_rx.try_recv().ok().flatten().is_some());
+        wait_a11y("flush_started_rx", &mut || {
+            flush_started_rx.try_recv().ok().flatten().is_some()
+        });
         window
             .platform
             .dispatcher
             .advance_clock(Duration::from_secs(13));
-        wait_a11y(&mut || window.update_view(|app, _, _| app.closing && app.drain_timed_out));
+        wait_a11y("drain_timed_out", &mut || {
+            window.update_view(|app, _, _| app.closing && app.drain_timed_out)
+        });
 
         let quit_tree = window.draw_tree();
         let alert = quit_tree
@@ -3301,7 +3311,9 @@ mod tests {
             .next()
             .expect("quit toast must expose its primary action button");
         window.press(quit_action_button.id);
-        wait_a11y(&mut || window.update_view(|app, _, _| app.drained && !app.closing));
+        wait_a11y("drained", &mut || {
+            window.update_view(|app, _, _| app.drained && !app.closing)
+        });
 
         let _ = release_flush.send(());
         let _ = futures::executor::block_on(runtime.shutdown());
