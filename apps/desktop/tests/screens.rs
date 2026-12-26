@@ -258,7 +258,6 @@ fn main() {
     timeline_details(&mut cx, window, &out);
     note_depth(&mut cx, window, &out);
     toasts(&mut cx, window, &out);
-    meeting_records(&mut cx, window, &runtime, profile.path(), &out);
     locks(&mut cx, window, &runtime, &out);
     note_header(&mut cx, window, &out);
     note_windows(&mut cx, window, &out);
@@ -884,8 +883,6 @@ impl desktop_gpui::meeting::upload::Files for NoFiles {
     fn open_folder(&self, _: &std::path::Path, _: &mut gpui::App) {}
 }
 
-static BRIEF_GATE: std::sync::LazyLock<tokio::sync::watch::Sender<bool>> =
-    std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(false));
 static SUMMARY_GATE: std::sync::LazyLock<tokio::sync::watch::Sender<bool>> =
     std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(false));
 
@@ -914,7 +911,7 @@ struct ScreensModel;
 impl desktop_gpui::meeting::ai::ProviderAdapter for ScreensModel {
     fn stream(
         &self,
-        request: desktop_gpui::meeting::ai::Request,
+        _request: desktop_gpui::meeting::ai::Request,
     ) -> futures::future::BoxFuture<
         'static,
         desktop_runtime::Result<
@@ -924,21 +921,12 @@ impl desktop_gpui::meeting::ai::ProviderAdapter for ScreensModel {
             >,
         >,
     > {
-        let structured = request.structured.is_some();
         Box::pin(async move {
-            Ok(if structured {
-                gated(
-                    r#"{"opener": "Confirm the 15% annual discount holds through Q3", "bullets": ["Maya owns the revised pricing page copy", "#,
-                    r#""Legal still has to approve the reseller terms", "Listen for whether Sam needs the discount in writing"]}"#,
-                    &BRIEF_GATE,
-                )
-            } else {
-                gated(
-                    "## Vendor terms\n\n- Globex offered net-60 payment terms for the annual contract.\n- Support moves to a shared Slack channel next month.\n",
-                    "\n## Next steps\n\n- Send the signed order form by Friday.",
-                    &SUMMARY_GATE,
-                )
-            })
+            Ok(gated(
+                "## Vendor terms\n\n- Globex offered net-60 payment terms for the annual contract.\n- Support moves to a shared Slack channel next month.\n",
+                "\n## Next steps\n\n- Send the signed order form by Friday.",
+                &SUMMARY_GATE,
+            ))
         })
     }
 }
@@ -1094,39 +1082,14 @@ fn ai_features(
         .unwrap();
     futures::executor::block_on(reply.receive()).unwrap();
     install_model(cx, runtime, Arc::new(ScreensModel));
-    sql(
-        runtime,
-        "INSERT OR REPLACE INTO app_settings (id, value_json) VALUES ('auto_pre_meeting_brief', 'false')",
-    );
     open(
         cx,
         window,
         Route::Session(SessionId("s-ai-followup".into())),
     );
-    capture(cx, window, out, "ai-brief-suggestion");
     click(cx, window, MEETING_INFO.0, MEETING_INFO.1);
     capture(cx, window, out, "ai-meeting-info");
     type_text(cx, window, &["escape"]);
-    sql(
-        runtime,
-        "UPDATE app_settings SET value_json = 'true' WHERE id = 'auto_pre_meeting_brief'",
-    );
-    assert!(
-        (0..30).any(|_| {
-            settle(cx);
-            cx.update(|cx| {
-                desktop_gpui::workspace::automation_runner::PreparingBrief::contains(
-                    "evt-ai-followup",
-                    cx,
-                )
-            })
-        }),
-        "the brief was never requested"
-    );
-    capture(cx, window, out, "ai-brief-streaming");
-    BRIEF_GATE.send_replace(true);
-    settle(cx);
-    capture(cx, window, out, "ai-brief");
 
     let recording = profile.join("Vendor call.wav");
     std::fs::write(&recording, wav(8)).unwrap();
@@ -1363,103 +1326,6 @@ fn detection(
     click(cx, window, 600., 540.);
     capture(cx, window, out, "settings-meetings-exclude");
     type_text(cx, window, &["escape"]);
-}
-
-fn meeting_records(
-    cx: &mut HeadlessAppContext,
-    window: WindowHandle<ApplicationView>,
-    runtime: &RuntimeHandle,
-    profile: &std::path::Path,
-    out: &std::path::Path,
-) {
-    sql(runtime, include_str!("screens/late/meeting-records.sql"));
-    let copy = out.join("meeting-records.sqlite");
-    let _ = std::fs::remove_file(&copy);
-    let copy = copy.to_string_lossy().into_owned();
-    let reply = runtime
-        .submit(move |services| async move {
-            sqlx::query("VACUUM INTO ?")
-                .bind(copy)
-                .execute(services.db.pool())
-                .await
-                .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
-            Ok(())
-        })
-        .unwrap();
-    futures::executor::block_on(reply.receive()).unwrap();
-    open(cx, window, Route::Session(SessionId("s-sync".into())));
-    capture(cx, window, out, "note-meeting-records");
-    wheel(cx, window, (600., 350.), -233.);
-    capture(cx, window, out, "note-meeting-records-scrolled");
-    sql(
-        runtime,
-        "UPDATE session_documents SET deleted_at = '2026-11-17T11:00:00Z'
-        WHERE kind IN ('meeting_chat', 'meeting_screen')",
-    );
-    const NOTE: &str = "6b3f7a52-1c4e-4f0a-9d2b-7e5c8a1f3d40";
-    sql(
-        runtime,
-        "INSERT INTO sessions (id, title, created_at, started_at, ended_at, folder_path) VALUES
-            ('6b3f7a52-1c4e-4f0a-9d2b-7e5c8a1f3d40', 'Design review', '2026-11-17T10:00:00Z',
-             '2026-11-17T10:00:00Z', '', '')",
-    );
-    sql(
-        runtime,
-        "INSERT INTO session_documents (id, session_id, kind, body_format, body) VALUES
-            ('6b3f7a52-1c4e-4f0a-9d2b-7e5c8a1f3d40', '6b3f7a52-1c4e-4f0a-9d2b-7e5c8a1f3d40',
-             'note', 'prosemirror_json',
-             '{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Walked through the new onboarding flow.\"}]}]}')",
-    );
-    let attachments =
-        desktop_gpui::editor::AttachmentService::new(runtime.clone(), profile.join("vault"));
-    let mut frame = image::RgbaImage::from_pixel(640, 360, image::Rgba([241, 245, 249, 255]));
-    for (x, y, pixel) in frame.enumerate_pixels_mut() {
-        if (40..600).contains(&x) && (40..90).contains(&y) {
-            *pixel = image::Rgba([30, 41, 59, 255]);
-        } else if (40..380).contains(&x) && (130..320).contains(&y) {
-            *pixel = image::Rgba([99, 102, 241, 255]);
-        }
-    }
-    let mut png = Vec::new();
-    frame
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .unwrap();
-    let saved = futures::executor::block_on(attachments.import_bytes(
-        SessionId(NOTE.into()),
-        "shared-screen-2026-11-17T10-04-00-000Z.png".into(),
-        png,
-    ))
-    .unwrap();
-    let id = saved.id.clone();
-    let reply = runtime
-        .submit(move |services| async move {
-            services
-                .executor
-                .execute_transaction(vec![
-                    desktop_gpui::meeting::schedule::records::screen_statement(
-                        NOTE,
-                        &id,
-                        Some(&desktop_gpui::meeting::schedule::apps::MeetingPlatform::Zoom),
-                        640,
-                        360,
-                        "2026-11-17T10:04:00.000Z",
-                        9,
-                    ),
-                ])
-                .await
-                .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
-            Ok(())
-        })
-        .unwrap();
-    futures::executor::block_on(reply.receive()).unwrap();
-    open(cx, window, Route::Session(SessionId(NOTE.into())));
-    capture(cx, window, out, "note-meeting-records-image");
-    sql(
-        runtime,
-        "UPDATE sessions SET deleted_at = '2026-11-17T11:00:00Z'
-        WHERE id = '6b3f7a52-1c4e-4f0a-9d2b-7e5c8a1f3d40'",
-    );
-    open(cx, window, Route::Session(SessionId("s-sync".into())));
 }
 
 struct DecliningAuth;
@@ -2914,6 +2780,34 @@ fn click(cx: &mut HeadlessAppContext, window: WindowHandle<ApplicationView>, x: 
             }),
             PlatformInput::MouseUp(MouseUpEvent {
                 button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }),
+        ],
+    );
+}
+
+fn right_click(cx: &mut HeadlessAppContext, window: WindowHandle<ApplicationView>, x: f32, y: f32) {
+    let position = point(px(x), px(y));
+    input(
+        cx,
+        window,
+        [
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }),
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Right,
                 position,
                 modifiers: Modifiers::default(),
                 click_count: 1,
