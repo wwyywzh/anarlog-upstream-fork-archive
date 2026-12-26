@@ -3035,7 +3035,7 @@ mod tests {
             runtime
                 .submit(|services| async move {
                     sqlx::query(
-                        "INSERT INTO humans (id, name, pinned, pin_order) VALUES ('contact-a11y', 'Ada Lovelace', 0, NULL)",
+                        "INSERT INTO templates (id, title, description, pinned, pin_order, icon_json, targets_json, sections_json) VALUES ('tpl-a11y', 'A11y Template', '', 0, NULL, '', NULL, '[]')",
                     )
                     .execute(services.db.pool())
                     .await
@@ -3106,17 +3106,17 @@ mod tests {
                 workspace.open_route(crate::workspace::navigation::Route::Templates, false, cx);
             });
         });
-        let mut create_node_id = None;
-        wait_a11y("create-first-template", &mut || {
+        let mut default_node_id = None;
+        wait_a11y("set-default-template", &mut || {
             let tree = window.draw_tree();
-            if let Some(node) = tree.try_find(accesskit::Role::Button, "Create my first template") {
-                create_node_id = Some(node.id);
+            if let Some(node) = tree.try_find(accesskit::Role::Button, "Set as default") {
+                default_node_id = Some(node.id);
                 true
             } else {
                 false
             }
         });
-        let create_node_id = create_node_id.expect("Create my first template a11y button should exist");
+        let default_node_id = default_node_id.expect("Set as default a11y button should exist");
 
         let pause_rx = {
             let pause = window.update_view(|app, _, cx| app.pause_writers(cx));
@@ -3140,7 +3140,7 @@ mod tests {
                 .is_some()
         });
 
-        window.press(create_node_id);
+        window.press(default_node_id);
         let paused_tree = window.draw_tree();
         assert!(
             paused_tree
@@ -3151,15 +3151,15 @@ mod tests {
                     && node.raw().is_disabled()),
             "paused content scope must be hidden and disabled in AccessKit"
         );
-        window.press(create_node_id);
+        window.press(default_node_id);
         futures::executor::block_on(runtime.flush().unwrap().receive()).unwrap();
-        let templates_after_pause: i64 = futures::executor::block_on(
+        let default_settings_after_pause: i64 = futures::executor::block_on(
             runtime
                 .read(CancellationToken::new(), |services| async move {
                     let row = services
                         .executor
                         .execute(
-                            "SELECT COUNT(*) AS count FROM templates WHERE deleted_at IS NULL"
+                            "SELECT COUNT(*) AS count FROM app_settings WHERE id = 'selected_template_id'"
                                 .into(),
                             vec![],
                         )
@@ -3172,8 +3172,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            templates_after_pause, 0,
-            "a11y press must not create a template while writers are paused"
+            default_settings_after_pause, 0,
+            "a11y press must not set default template while writers are paused"
         );
 
         let sid = session_id.clone();

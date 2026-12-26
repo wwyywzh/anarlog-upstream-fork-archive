@@ -1133,7 +1133,8 @@ impl TemplatesView {
                                     window,
                                     cx,
                                 )
-                                .on_click(cx.listener(
+                                .on_click(cx.listener({
+                                    let default_id = default_id.clone();
                                     move |this, _, _, cx| {
                                         let next = if is_default {
                                             "".into()
@@ -1141,8 +1142,16 @@ impl TemplatesView {
                                             default_id.clone()
                                         };
                                         this.set_default(next, cx)
-                                    },
-                                )),
+                                    }
+                                }))
+                                .a11y_press(cx, move |this, _, cx| {
+                                    let next = if is_default {
+                                        "".into()
+                                    } else {
+                                        default_id.clone()
+                                    };
+                                    this.set_default(next, cx)
+                                }),
                             )
                             .child(
                                 div()

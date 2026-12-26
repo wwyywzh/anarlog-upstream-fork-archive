@@ -51,7 +51,6 @@ anlg-meeting-import = { path = "../../crates/meeting-import", package = "meeting
 anlg-model-downloader = { path = "../../crates/model-downloader", package = "model-downloader" }
 anlg-notification-interface = { path = "../../crates/notification-interface", package = "notification-interface" }
 anlg-search-core = { path = "../../crates/search-core", package = "search-core" }
-anlg-session-ingest = { path = "../../crates/session-ingest", package = "session-ingest" }
 anlg-shortcut-macos = { path = "../../crates/shortcut-macos", package = "shortcut-macos" }
 anlg-storage = { path = "../../crates/storage", package = "storage" }
 anlg-template-app = { path = "../../crates/template-app", package = "template-app" }
@@ -61,7 +60,6 @@ anlg-transcribe-speechanalyzer = { path = "../../crates/transcribe-speechanalyze
 anlg-transcribe-whisper-local = { path = "../../crates/transcribe-whisper-local", package = "transcribe-whisper-local" }
 anlg-transcript = { path = "../../crates/transcript", package = "transcript" }
 anlg-transcription-core = { path = "../../crates/transcription-core", package = "transcription-core" }
-anlg-user-error = { path = "../../crates/user-error", package = "user-error" }
 anlg-whisper-local = { path = "../../crates/whisper-local", package = "whisper-local" }
 anyhow = "1"
 axum = "0.8"
@@ -85,7 +83,6 @@ rodio = { version = "0.22", features = ["tracing"] }
 rsa = { version = "0.9", default-features = false, features = ["std", "sha2"] }
 serde = "1"
 serde_json = "1"
-serde_qs = "1"
 sha2 = "0.11"
 sqlx = { version = "=0.9.0-alpha.1", default-features = false }
 swift-rs = "1.0.9"
@@ -131,7 +128,6 @@ anlg-local-stt-core = { workspace = true }
 anlg-meeting-import = { workspace = true }
 anlg-model-downloader = { workspace = true }
 anlg-notification-interface = { workspace = true }
-anlg-session-ingest = { workspace = true }
 anlg-storage = { workspace = true }
 anlg-template-app = { workspace = true }
 anlg-tiptap = { workspace = true }
@@ -139,7 +135,6 @@ anlg-transcribe-soniqo = { workspace = true }
 anlg-transcribe-speechanalyzer = { workspace = true }
 anlg-transcript = { workspace = true }
 anlg-transcription-core = { workspace = true }
-anlg-user-error = { workspace = true }
 anyhow = { workspace = true }
 arboard = { version = "=3.6.1", features = ["wayland-data-control"] }
 base64 = { workspace = true }
@@ -178,7 +173,6 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 sqlx = { workspace = true, features = ["runtime-tokio", "sqlite", "sqlite-unbundled"] }
 sys-locale = { workspace = true }
-tar = "=0.4.46"
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "process", "net", "io-util"] }
 tokio-util = { workspace = true }
