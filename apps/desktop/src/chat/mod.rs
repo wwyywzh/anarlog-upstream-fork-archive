@@ -475,10 +475,9 @@ impl ChatView {
         .detach();
     }
 
-    fn model_ready(&self, cx: &gpui::App) -> Option<bool> {
-        self.model_configured.map(|configured| {
-            configured && (!self.hosted_model || crate::product::account::is_paid(cx))
-        })
+    fn model_ready(&self, _cx: &gpui::App) -> Option<bool> {
+        self.model_configured
+            .map(|configured| configured && !self.hosted_model)
     }
 
     fn refresh_model(&mut self, cx: &mut Context<Self>) {
@@ -614,7 +613,6 @@ impl ChatView {
             self.edit_requests.insert(user.id.clone(), summary);
         }
         self.entries.push(Entry::new(user.clone()));
-        crate::telemetry::track("message_sent", &[]);
         self.start(user, None, cx);
     }
 
@@ -763,7 +761,7 @@ impl ChatView {
                 .filter(|reference| reference.kind == MentionKind::Folder)
                 .map(|reference| reference.id.clone())
                 .collect(),
-            pro: crate::product::account::is_pro(cx),
+            pro: true,
             review: Some(Arc::new(move |id| reviews.unbounded_send(id).is_ok())),
             edit_request: self
                 .edit_requests
@@ -834,19 +832,6 @@ impl ChatView {
                 }
             }
             Err(error) => {
-                let [failure_stage, error_code, retryable, attempt] =
-                    crate::telemetry::failure_properties(&error, "response_stream");
-                crate::telemetry::track(
-                    "chat_response_failed",
-                    &[failure_stage, error_code, retryable, attempt],
-                );
-                crate::telemetry::capture_operational_error(
-                    "chat_response",
-                    Some("response_stream"),
-                    &error.to_string(),
-                    None,
-                    None,
-                );
                 self.phase = Phase::Failed(error.to_string());
             }
         }
@@ -925,7 +910,7 @@ impl ChatView {
         })
     }
 
-    fn drain_tools(&mut self, cx: &mut gpui::App) -> bool {
+    fn drain_tools(&mut self, _cx: &mut gpui::App) -> bool {
         let updates = std::mem::take(
             &mut *self
                 .pending_tools
@@ -934,9 +919,6 @@ impl ChatView {
         );
         let changed = !updates.is_empty();
         for part in updates.iter().filter_map(ToolPart::from_part) {
-            if part.failed() && part.error.as_deref() == Some(crate::meeting::tools::PRO_REQUIRED) {
-                crate::product::account::notify_plan_required(cx);
-            }
             match self.stream_tools.iter_mut().find(|tool| tool.id == part.id) {
                 Some(tool) => *tool = part,
                 None => self.stream_tools.push(part),
@@ -1126,26 +1108,11 @@ impl ChatView {
                     });
                 }))
             }
-            (Transcribing(_), Transcribed(result, stop_to_text_ms)) => {
+            (Transcribing(_), Transcribed(result, _stop_to_text_ms)) => {
                 match result {
                     Ok(text) if !text.trim().is_empty() => {
-                        let insert_start = std::time::Instant::now();
                         self.composer
                             .update(cx, |composer, cx| composer.insert_text(&text, cx));
-                        let insert_ms = insert_start.elapsed().as_millis() as u64;
-                        crate::telemetry::track(
-                            "dictation_completed",
-                            &[
-                                ("surface", serde_json::json!("chat")),
-                                ("source", serde_json::json!("batch")),
-                                ("refined", serde_json::json!(false)),
-                                ("delivery", serde_json::json!("insert")),
-                                ("stop_to_text_ms", serde_json::json!(stop_to_text_ms)),
-                                ("transcript_ms", serde_json::json!(stop_to_text_ms)),
-                                ("refine_ms", serde_json::json!(0)),
-                                ("insert_ms", serde_json::json!(insert_ms)),
-                            ],
-                        );
                     }
                     Ok(_) => self.show_toast(
                         voice::Tone::Warning,

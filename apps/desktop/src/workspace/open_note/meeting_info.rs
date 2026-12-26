@@ -1,8 +1,4 @@
-use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
@@ -14,35 +10,19 @@ use gpui::{
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 
-use super::super::{
-    calendar_rules::{self, SeriesRules, TemplateRuleChange},
-    contacts::avatar,
-    mutations::failure,
-    series_template_picker::{
-        SeriesTemplatePicker, SeriesTemplatePickerEvent, resolve_series_template,
-    },
-    templates::{self, Library as TemplateLibrary},
-};
+use super::super::mutations::failure;
 use crate::ui::a11y::Accessible;
-use crate::{
-    application::toasts,
-    meeting::{
-        speaker::{PROFILE_SQL, SelfIdentity, self_display_label},
-        widgets::spinner,
-    },
-    ui::{
-        components::{Button, ButtonVariant, floating},
-        input::{InputEvent, TextInput, TitleDate},
-        theme::{MEDIUM, Theme, radius, theme},
-    },
+use crate::meeting::speaker::{PROFILE_SQL, SelfIdentity, self_display_label};
+use crate::ui::{
+    components::{Button, ButtonVariant, floating},
+    input::{InputEvent, TextInput, TitleDate},
+    theme::{MEDIUM, Theme, radius, theme},
 };
 
 const CONTENT_WIDTH: f32 = 248.;
 const ADD_FAILED: &str = "meeting-info-add-participant-failed";
 const REMOVE_FAILED: &str = "meeting-info-remove-participant-failed";
-const TEMPLATE_FAILED: &str = "meeting-info-default-template-failed";
 const DATE_FAILED: &str = "meeting-info-date-failed";
-const TEMPLATE_RADIUS: Pixels = px(16.);
 const PERSON_ROW_HEIGHT: f32 = 28.;
 const PERSON_SLOT: f32 = 20.;
 const PERSON_AVATAR: f32 = 18.;
@@ -343,19 +323,6 @@ impl Participant {
     }
 }
 
-fn series_id<'a>(row: &'a Value, event: &'a Value) -> &'a str {
-    [
-        row["series_id"].as_str(),
-        event["recurrence_series_id"].as_str(),
-        row["event_series_id"].as_str(),
-    ]
-    .into_iter()
-    .flatten()
-    .map(str::trim)
-    .find(|id| !id.is_empty())
-    .unwrap_or_default()
-}
-
 fn day_label(day: NaiveDate) -> String {
     day.format("%b %-d, %Y").to_string()
 }
@@ -381,7 +348,6 @@ pub(super) struct Metadata {
     pub people: Vec<(Arc<str>, Arc<str>)>,
     start: Option<DateTime<Utc>>,
     all_day: Option<AllDay>,
-    series_titles: Vec<String>,
 }
 
 pub(super) struct Upcoming {
@@ -419,25 +385,11 @@ impl Metadata {
                 .and_then(AllDay::parse)
         })
         .flatten();
-        let series_titles = if series_id(row, &details).is_empty() {
-            Vec::new()
-        } else {
-            [
-                row["calendar_title"].as_str(),
-                event.as_ref().map(|e| e.title.as_str()),
-            ]
-            .into_iter()
-            .flatten()
-            .map(|title| title.trim().to_owned())
-            .filter(|title| !title.is_empty())
-            .collect()
-        };
         Self {
             event: title.map(|s| SharedString::from(s.trim().to_owned())),
             people: people(row).visible,
             start,
             all_day,
-            series_titles,
         }
     }
 
@@ -449,17 +401,8 @@ impl Metadata {
         }
     }
 
-    pub fn title_date(&self, title: &str, clock: Clock) -> Option<TitleDate> {
-        self.series_titles
-            .iter()
-            .any(|series| series == title.trim())
-            .then(|| {
-                Some(TitleDate {
-                    title: title.to_owned().into(),
-                    date: day_label(self.day(clock)?).into(),
-                })
-            })
-            .flatten()
+    pub fn title_date(&self, _title: &str, _clock: Clock) -> Option<TitleDate> {
+        None
     }
 
     pub fn upcoming(&self, clock: Clock, cx: &gpui::App) -> Option<Upcoming> {
@@ -563,7 +506,6 @@ pub(super) fn options(input: &str, humans: &[Candidate], added: &[Arc<str>]) -> 
 
 pub enum MeetingInfoEvent {
     OpenContact(Arc<str>),
-    OpenTemplates,
     DateChanged,
 }
 
@@ -580,16 +522,7 @@ pub struct MeetingInfo {
     created_at: Arc<str>,
     pending_created_at: Option<Arc<str>>,
     event: Option<Event>,
-    series_id: Arc<str>,
-    rules: Arc<SeriesRules>,
-    templates: Arc<TemplateLibrary>,
-    series_templates_loaded: bool,
-    template_picker: Entity<SeriesTemplatePicker>,
     focus: FocusHandle,
-    template_focus: FocusHandle,
-    refocus_template: bool,
-    picking_template: bool,
-    saving_template: bool,
     participants: Vec<Participant>,
     me: SelfIdentity,
     attended: bool,
@@ -603,15 +536,11 @@ pub struct MeetingInfo {
     date_error: Option<&'static str>,
     message: Option<String>,
     window: gpui::AnyWindowHandle,
-    enriched: HashSet<Arc<str>>,
-    enriching: Option<Task<()>>,
     viewer: Option<Arc<str>>,
     remove_focus: RefCell<HashMap<Arc<str>, FocusHandle>>,
     cancel: CancellationToken,
     _watch: Option<Task<()>>,
-    _account: Subscription,
     _input: Subscription,
-    _template_picker: Subscription,
 }
 
 impl EventEmitter<MeetingInfoEvent> for MeetingInfo {}
@@ -639,27 +568,6 @@ impl MeetingInfo {
             InputEvent::Submitted => this.add_selected(cx),
             InputEvent::Rejected => {}
         });
-        let account = cx.observe_global::<crate::product::account::Account>(|this, cx| {
-            let viewer = crate::product::account::current(cx)
-                .user
-                .map(|user| user.id);
-            if this.viewer != viewer {
-                this.me.profile = None;
-                this.watch(cx);
-                cx.notify();
-            }
-        });
-        let template_picker = cx.new(|cx| {
-            SeriesTemplatePicker::new(
-                runtime.clone(),
-                radius::nested(TEMPLATE_RADIUS, floating::BORDER),
-                cx,
-            )
-            .inline()
-        });
-        let template_picker_sub = cx.subscribe(&template_picker, |this, _, event, cx| {
-            this.picked_template(event, cx)
-        });
         let mut this = Self {
             runtime,
             session,
@@ -667,16 +575,7 @@ impl MeetingInfo {
             created_at: "".into(),
             pending_created_at: None,
             event: None,
-            series_id: "".into(),
-            rules: Arc::default(),
-            templates: Arc::default(),
-            series_templates_loaded: false,
-            template_picker,
             focus: cx.focus_handle(),
-            template_focus: cx.focus_handle(),
-            refocus_template: false,
-            picking_template: false,
-            saving_template: false,
             participants: Vec::new(),
             me: SelfIdentity::default(),
             attended: false,
@@ -690,15 +589,11 @@ impl MeetingInfo {
             date_error: None,
             message: None,
             window,
-            enriched: HashSet::new(),
-            enriching: None,
             viewer: None,
             remove_focus: RefCell::default(),
             cancel: CancellationToken::new(),
             _watch: None,
-            _account: account,
             _input: subscription,
-            _template_picker: template_picker_sub,
         };
         this.watch(cx);
         this.load_humans(cx);
@@ -711,9 +606,7 @@ impl MeetingInfo {
     }
 
     fn watch(&mut self, cx: &mut Context<Self>) {
-        self.viewer = crate::product::account::current(cx)
-            .user
-            .map(|user| user.id);
+        self.viewer = None;
         let reply = self.runtime.follow_query(
             format!("SELECT info.*, {PROFILE_SQL} AS profile FROM ({INFO_QUERY}) info"),
             vec![json!(self.session), json!(self.viewer)],
@@ -755,15 +648,6 @@ impl MeetingInfo {
         self.created_at = created.into();
         let event_json = row["event_json"].as_str().unwrap_or_default();
         self.event = Event::parse(event_json);
-        let event_value: Value = serde_json::from_str(event_json).unwrap_or(Value::Null);
-        let series: Arc<str> = series_id(row, &event_value).into();
-        let series_changed = self.series_id != series;
-        self.series_id = series;
-        if self.series_id.is_empty() {
-            self.picking_template = false;
-        } else if series_changed || !self.series_templates_loaded {
-            self.load_series_templates(cx);
-        }
         let people = people(row);
         self.me = people.me;
         self.participants = people.participants;
@@ -780,155 +664,6 @@ impl MeetingInfo {
                 .as_ref()
                 .is_none_or(|human| !added.contains(human))
         });
-        self.enrich(cx);
-    }
-
-    fn enrich(&mut self, cx: &mut Context<Self>) {
-        let described = self.event.as_ref().is_some_and(|event| {
-            !event.title.trim().is_empty() || !event.description.trim().is_empty()
-        });
-        if self.enriching.is_some() || !described {
-            return;
-        }
-        let humans: Vec<Arc<str>> = self
-            .participants
-            .iter()
-            .filter(|participant| !participant.is_me && participant.contact)
-            .map(|participant| participant.human.clone())
-            .collect();
-        let humans: Vec<Arc<str>> = humans
-            .into_iter()
-            .filter(|human| self.enriched.insert(human.clone()))
-            .collect();
-        if humans.is_empty() {
-            return;
-        }
-        let runtime = self.runtime.clone();
-        let session = self.session.clone();
-        self.enriching = Some(cx.spawn(async move |this, cx| {
-            for human in humans {
-                crate::log_err!(
-                    super::event_contacts::enhance(&runtime, session.clone(), human.to_string())
-                        .await
-                );
-            }
-            let _ = this.update(cx, |this, cx| {
-                this.enriching = None;
-                this.enrich(cx);
-            });
-        }));
-    }
-
-    fn load_series_templates(&mut self, cx: &mut Context<Self>) {
-        let reply = self
-            .runtime
-            .read(self.cancel.clone(), |services| async move {
-                let rules = services
-                    .executor
-                    .execute(calendar_rules::QUERY.into(), vec![])
-                    .await
-                    .map_err(failure)?;
-                let templates = services
-                    .executor
-                    .execute(templates::LIBRARY_SQL.into(), vec![])
-                    .await
-                    .map_err(failure)?;
-                Ok((
-                    Arc::new(SeriesRules::from_rows(&rules)),
-                    Arc::new(templates::decode_library(&templates)),
-                ))
-            });
-        cx.spawn(async move |this, cx| {
-            if let Ok((rules, templates)) = async { reply?.receive().await }.await {
-                let _ = this.update(cx, |this, cx| {
-                    this.rules = rules;
-                    this.templates = templates;
-                    this.series_templates_loaded = true;
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    fn open_template_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving_template || self.series_id.is_empty() {
-            return;
-        }
-        self.picking_template = true;
-        let current = self.rules.template(&self.series_id).cloned();
-        let cached = self.series_templates_loaded.then(|| self.templates.clone());
-        self.template_picker
-            .update(cx, |picker, cx| picker.open(current, cached, window, cx));
-        cx.notify();
-    }
-
-    fn close_template_picker(&mut self, cx: &mut Context<Self>) {
-        self.picking_template = false;
-        self.refocus_template = true;
-        cx.notify();
-    }
-
-    fn picked_template(&mut self, event: &SeriesTemplatePickerEvent, cx: &mut Context<Self>) {
-        match event {
-            SeriesTemplatePickerEvent::Choose(chosen) => {
-                self.close_template_picker(cx);
-                let change = match chosen {
-                    Some(template_id) => TemplateRuleChange::Set(template_id.clone()),
-                    None => TemplateRuleChange::Clear,
-                };
-                self.save_series_template(change, cx);
-            }
-            SeriesTemplatePickerEvent::SeeAll => {
-                self.picking_template = false;
-                cx.emit(MeetingInfoEvent::OpenTemplates);
-            }
-            SeriesTemplatePickerEvent::Dismiss => self.close_template_picker(cx),
-        }
-        cx.notify();
-    }
-
-    fn save_series_template(&mut self, change: TemplateRuleChange, cx: &mut Context<Self>) {
-        if self.series_id.is_empty() {
-            return;
-        }
-        self.saving_template = true;
-        let runtime = self.runtime.clone();
-        let series = self.series_id.clone();
-        let window = self.window;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = async {
-                calendar_rules::update_template(&runtime, series, change)?
-                    .receive()
-                    .await
-            }
-            .await;
-            let failed = result.is_err();
-            let _ = this.update(cx, |this, cx| {
-                this.saving_template = false;
-                if !failed {
-                    this.load_series_templates(cx);
-                }
-                cx.notify();
-            });
-            if let Err(error) = result {
-                cx.update(|cx| {
-                    let (error, _) = crate::i18n::service_error(&error, cx);
-                    fail(
-                        window,
-                        TEMPLATE_FAILED,
-                        crate::i18n::tf_resolved(
-                            "Could not update default template: {error}",
-                            &[("error", &error)],
-                            cx,
-                        ),
-                        cx,
-                    )
-                });
-            }
-        })
-        .detach();
     }
 
     fn load_humans(&mut self, cx: &mut Context<Self>) {
@@ -1211,9 +946,6 @@ impl MeetingInfo {
             return;
         }
         let mut stops = Vec::new();
-        if self.event.is_some() && !self.series_id.is_empty() {
-            stops.push(self.template_focus.clone());
-        }
         stops.extend(self.remove_stops().into_iter().map(|(_, focus)| focus));
         stops.push(input);
         let count = stops.len();
@@ -1447,131 +1179,12 @@ impl MeetingInfo {
                         .child(event_time(&event.started_at, &event.ended_at, self.clock)),
                 )
             })
-            .when(!self.series_id.is_empty(), |view| {
-                view.child(self.series_template(colors, cx))
-            })
             .child(self.participants_view(colors, window, cx))
             .when(!event.description.is_empty(), |view| {
                 view.child(separator(colors))
                     .child(description(&event.description, colors))
             })
             .into_any_element()
-    }
-
-    fn series_template(&self, colors: Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let trigger = self.series_template_button(colors, cx);
-        if !self.picking_template {
-            return trigger.into_any_element();
-        }
-        div()
-            .flex()
-            .flex_col()
-            .rounded(TEMPLATE_RADIUS)
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.popover)
-            .overflow_hidden()
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.picking_template {
-                    this.close_template_picker(cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .child(trigger)
-            .child(self.template_picker.clone())
-            .into_any_element()
-    }
-
-    fn series_template_button(
-        &self,
-        colors: Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let expanded = self.picking_template;
-        let active = resolve_series_template(&self.rules, &self.templates, &self.series_id);
-        let default_label = crate::i18n::t_resolved("Default template", cx);
-        let default_auto = crate::i18n::t_resolved("Default (Auto)", cx);
-        let (a11y_text, a11y_locale) = match active {
-            Some(template) => crate::i18n::tf_resolved(
-                "Default template: {title}",
-                &[("title", template.localized_display_title(cx))],
-                cx,
-            ),
-            None => crate::i18n::tf_resolved(
-                "Default template: {title}",
-                &[("title", default_auto.text)],
-                cx,
-            ),
-        };
-        div()
-            .id("meeting-info-series-template")
-            .a11y_button(a11y_text)
-            .a11y_language(a11y_locale)
-            .aria_expanded(expanded)
-            .track_focus(&self.template_focus)
-            .tab_index(0)
-            .w_full()
-            .min_h(px(32.))
-            .px_3()
-            .flex()
-            .items_center()
-            .gap_2()
-            .bg(colors.secondary)
-            .text_color(colors.secondary_foreground)
-            .text_xs()
-            .font_weight(MEDIUM)
-            .cursor_pointer()
-            .when_else(
-                expanded,
-                |trigger| trigger.border_b_1().border_color(colors.border),
-                |trigger| trigger.rounded(radius::FULL),
-            )
-            .hover(move |style| style.bg(colors.secondary.opacity(0.8)))
-            .focus_visible(move |style| style.bg(colors.accent))
-            .child(if self.saving_template {
-                spinner(
-                    "meeting-info-saving-template",
-                    14.,
-                    colors.secondary_foreground,
-                )
-                .into_any_element()
-            } else if let Some(template) = active {
-                template.icon.render(14.)
-            } else {
-                icon("editor/SparklesIcon.svg", 14., colors.secondary_foreground).into_any_element()
-            })
-            .child(div().flex_1().min_w_0().truncate().child(match active {
-                Some(template) => {
-                    SharedString::from(template.localized_display_title(cx).to_owned())
-                }
-                None => SharedString::new_static(default_label.text),
-            }))
-            .child(icon(
-                "workspace/RepeatIcon.svg",
-                12.,
-                colors.muted_foreground,
-            ))
-            .child(icon(
-                if expanded {
-                    "ArrowUp01Icon.svg"
-                } else {
-                    "ArrowDown01Icon.svg"
-                },
-                14.,
-                colors.secondary_foreground,
-            ))
-            .on_key_down(|event: &KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    cx.stop_propagation();
-                }
-            })
-            .on_click(cx.listener(|this, _, window, cx| {
-                if this.picking_template {
-                    this.close_template_picker(cx);
-                } else {
-                    this.open_template_picker(window, cx);
-                }
-            }))
     }
 
     fn person_row(
@@ -1716,7 +1329,7 @@ impl MeetingInfo {
             return None;
         }
         let label = SharedString::from(self_display_label(self.me.display_name(), cx));
-        let avatar = avatar::facehash(&label, PERSON_AVATAR).into_any_element();
+        let avatar = initial_avatar(&label, PERSON_AVATAR, colors).into_any_element();
         Some(self.person_row(
             "self".into(),
             label,
@@ -1749,8 +1362,7 @@ impl MeetingInfo {
                 } else {
                     participant.name.clone().into()
                 };
-                let avatar = avatar::person(participant.avatar.as_ref(), &name, PERSON_AVATAR)
-                    .into_any_element();
+                let avatar = initial_avatar(&name, PERSON_AVATAR, colors).into_any_element();
                 self.person_row(
                     participant.id.to_string().into(),
                     name,
@@ -2012,10 +1624,6 @@ impl Render for MeetingInfo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme(window);
         let event = self.event.clone();
-        if std::mem::take(&mut self.refocus_template) {
-            let focus = self.template_focus.clone();
-            window.defer(cx, move |window, cx| focus.focus(window, cx));
-        }
         floating::panel(colors)
             .id("meeting-info")
             .track_focus(&self.focus)
@@ -2135,6 +1743,24 @@ fn platform_icon(link: &str, fallback: Hsla) -> gpui::AnyElement {
             .into_any_element(),
         None => icon("workspace/Video01Icon.svg", 16., fallback).into_any_element(),
     }
+}
+
+fn initial_avatar(name: &str, size: f32, colors: Theme) -> Div {
+    let ch = name
+        .chars()
+        .find(|c| !c.is_whitespace())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".into());
+    div()
+        .size(px(size))
+        .rounded(radius::FULL)
+        .bg(colors.muted)
+        .text_color(colors.muted_foreground)
+        .text_xs()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(ch)
 }
 
 fn icon(path: &'static str, size: f32, color: Hsla) -> gpui::Svg {
@@ -2556,68 +2182,6 @@ mod tests {
     }
 
     #[test]
-    fn opening_meeting_info_enriches_event_participants_without_a_button() {
-        let directory = tempfile::tempdir().unwrap();
-        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
-            database: directory.path().join("meeting_info_enrich.sqlite"),
-        })
-        .unwrap();
-        futures::executor::block_on(ready.receive()).unwrap();
-        let sql = |query: &'static str| {
-            let runtime = runtime.clone();
-            futures::executor::block_on(
-                runtime
-                    .submit(move |services| async move {
-                        services
-                            .executor
-                            .execute(query.into(), vec![])
-                            .await
-                            .map_err(failure)
-                    })
-                    .unwrap()
-                    .receive(),
-            )
-            .unwrap()
-        };
-        sql(
-            r#"INSERT INTO sessions(id,title,owner_user_id,event_id,event_json) VALUES ('s','Pricing','me','e','{"title":"Pricing sync between Ana Lima and Jordan"}')"#,
-        );
-        sql(
-            r#"INSERT INTO events(id,title,participants_json) VALUES ('e','Pricing sync','[{"name":"Ana L.","email":"ana.lima@initech.com"}]')"#,
-        );
-        sql("INSERT INTO humans(id,owner_user_id,name) VALUES ('ana','me','')");
-        sql(
-            "INSERT INTO session_participants(id,session_id,human_id,owner_user_id,display_name,source) VALUES ('p','s','ana','me','Ana Lima','auto')",
-        );
-
-        let view_runtime = runtime.clone();
-        let window = crate::ui::a11y::TestA11yWindow::open(
-            gpui::size(px(320.), px(500.)),
-            |cx| cx.set_global(crate::i18n::LocaleState::new("en")),
-            move |window, cx| {
-                MeetingInfo::new(
-                    view_runtime,
-                    SessionId("s".into()),
-                    Clock::default(),
-                    window.window_handle(),
-                    cx,
-                )
-            },
-        );
-        let enriched = || sql("SELECT name, email FROM humans WHERE id = 'ana'");
-        crate::test_support::block_until("the contact enriched", || {
-            window.platform.dispatcher.run_until_parked();
-            enriched()[0]["email"] != ""
-        });
-        assert_eq!(
-            (&enriched()[0]["name"], &enriched()[0]["email"]),
-            (&json!("Ana Lima"), &json!("ana.lima@initech.com"))
-        );
-        window.update_view(|view, _, _| assert!(view.enriched.contains("ana")));
-        futures::executor::block_on(runtime.shutdown()).unwrap();
-    }
-
-    #[test]
     fn backspace_on_a_focused_remove_button_keeps_every_participant() {
         let directory = tempfile::tempdir().unwrap();
         let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
@@ -2881,27 +2445,6 @@ mod tests {
                 .iter()
                 .any(|node| node.value() == Some("Alex Kim (You)"))
         );
-        let update = |update: &dyn Fn(&MeetingInfo, &mut Context<MeetingInfo>)| {
-            window.app.update(|cx| {
-                window
-                    .window
-                    .update(cx, |view, _, cx| update(view, cx))
-                    .unwrap()
-            })
-        };
-        update(&|_, cx| {
-            cx.set_global(crate::product::account::Account {
-                user: Some(crate::product::account::User {
-                    id: "h-maya".into(),
-                    email: None,
-                    created_at: None,
-                }),
-                ..Default::default()
-            })
-        });
-        update(&|view, _| assert_eq!(view.me.display_name(), None));
-        settle(&|view| view.me.display_name() == Some("Maya Chen"));
-        update(&|_, cx| cx.set_global(crate::product::account::Account::default()));
         sql("DELETE FROM humans WHERE id = '00000000-0000-0000-0000-000000000000'");
         sql(r#"INSERT INTO app_settings (id,value_json) VALUES ('self_human_id','"h-alex"')"#);
 
@@ -3160,110 +2703,5 @@ mod tests {
             "{}",
             tree.outline()
         );
-    }
-
-    #[test]
-    fn recurring_meeting_info_updates_and_clears_series_default_template() {
-        use gpui::Role;
-
-        let directory = tempfile::tempdir().unwrap();
-        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
-            database: directory.path().join("meeting_info_series_template.sqlite"),
-        })
-        .unwrap();
-        futures::executor::block_on(ready.receive()).unwrap();
-        let sql = |query: &'static str, params: Vec<Value>| {
-            let runtime = runtime.clone();
-            futures::executor::block_on(
-                runtime
-                    .submit(move |services| async move {
-                        services
-                            .executor
-                            .execute(query.into(), params)
-                            .await
-                            .map_err(failure)
-                    })
-                    .unwrap()
-                    .receive(),
-            )
-            .unwrap()
-        };
-        sql(
-            "INSERT INTO templates (id,title,description,pinned,icon_json,sections_json) VALUES
-             ('tpl-standup','Standup','Daily sync',0,'','[]')",
-            vec![],
-        );
-        sql(
-            "INSERT INTO sessions (id,title,series_id,event_json) VALUES
-             ('s-rec','Weekly Sync','weekly-sync','{\"title\":\"Weekly Sync\",\"started_at\":\"2026-11-16T09:00:00Z\",\"ended_at\":\"2026-11-16T09:30:00Z\",\"recurrence_series_id\":\"weekly-sync\"}')",
-            vec![],
-        );
-        let view_runtime = runtime.clone();
-        let window = crate::ui::a11y::TestA11yWindow::open(
-            gpui::size(px(320.), px(500.)),
-            |cx| cx.set_global(crate::i18n::LocaleState::new("en")),
-            move |window, cx| {
-                MeetingInfo::new(
-                    view_runtime,
-                    SessionId("s-rec".into()),
-                    Clock {
-                        use_24_hour_time: false,
-                        timezone: Some(chrono_tz::UTC),
-                    },
-                    window.window_handle(),
-                    cx,
-                )
-            },
-        );
-        let settle = |ready: &dyn Fn(&MeetingInfo) -> bool| {
-            for _ in 0..400 {
-                window.platform.dispatcher.run_until_parked();
-                if window.update_view(|view, _, _| ready(view)) {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            panic!(
-                "meeting info did not settle: message={:?} series_id={:?} loaded={} picking={} saving={} rules={:?}",
-                window.update_view(|view, _, _| view.message.clone()),
-                window.update_view(|view, _, _| view.series_id.clone()),
-                window.update_view(|view, _, _| view.series_templates_loaded),
-                window.update_view(|view, _, _| view.picking_template),
-                window.update_view(|view, _, _| view.saving_template),
-                window.update_view(|view, _, _| view.rules.templates.clone()),
-            );
-        };
-        settle(&|view| view.series_templates_loaded && !view.series_id.is_empty());
-
-        let tree = window.draw_tree();
-        let btn = tree.find(Role::Button, "Default template: Default (Auto)");
-        window.press(btn.id);
-
-        let picker_tree = window.draw_tree();
-        let standup = picker_tree.find(Role::MenuItemCheckBox, "Standup");
-        window.press(standup.id);
-        settle(&|view| {
-            !view.saving_template
-                && view
-                    .rules
-                    .template("weekly-sync")
-                    .is_some_and(|id| &**id == "tpl-standup")
-        });
-        let after_set = window.draw_tree();
-        let set_btn = after_set.find(Role::Button, "Default template: Standup");
-
-        window.press(set_btn.id);
-        let picker_tree = window.draw_tree();
-        let auto = picker_tree.find(Role::MenuItemCheckBox, "Default (Auto)");
-        window.press(auto.id);
-        settle(&|view| !view.saving_template && view.rules.template("weekly-sync").is_none());
-        let after_clear = window.draw_tree();
-        after_clear.find(Role::Button, "Default template: Default (Auto)");
-
-        window.update_view(|view, _, _| {
-            view._watch = None;
-            view.cancel.cancel();
-        });
-        futures::executor::block_on(runtime.shutdown()).unwrap();
     }
 }

@@ -103,28 +103,7 @@ pub(super) fn record_failure(is_auto: bool, provider: &str, error: &ServiceError
     ) {
         return None;
     }
-    let [failure_stage, error_code, retryable, attempt] =
-        crate::telemetry::failure_properties(error, "generation");
-    let code = error_code.1.clone();
-    crate::telemetry::track(
-        "title_generation_failed",
-        &[
-            ("is_auto", json!(is_auto)),
-            ("llm_provider", json!(provider)),
-            failure_stage,
-            error_code,
-            retryable,
-            attempt,
-        ],
-    );
-    crate::telemetry::capture_operational_error(
-        "note_title",
-        Some("generation"),
-        &error.to_string(),
-        Some(provider),
-        None,
-    );
-    Some(code)
+    Some(error.to_string())
 }
 
 fn parse(reply: &str) -> Option<String> {

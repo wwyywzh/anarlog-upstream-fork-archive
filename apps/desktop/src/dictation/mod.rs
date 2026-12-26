@@ -376,7 +376,6 @@ impl Dictation {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut subscriptions = vec![
-            cx.observe_global::<crate::product::account::Account>(|this, cx| this.sync(cx)),
             cx.observe(&status, |this, _, cx| this.sync(cx)),
             cx.subscribe(&status, |this, _, request, cx| match request {
                 StatusRequest::Retry => {
@@ -565,7 +564,7 @@ impl Dictation {
             .is_some_and(|run| run.owner == owner && run.access_epoch == access_epoch)
     }
 
-    fn can_deliver_run(&self, owner: &str, access_epoch: u64, cx: &App) -> bool {
+    fn can_deliver_run(&self, owner: &str, access_epoch: u64, _cx: &App) -> bool {
         matches!(
             self.arming,
             ArmingState::Configured {
@@ -573,7 +572,6 @@ impl Dictation {
                 ..
             }
         ) && self.access.epoch() == Some(access_epoch)
-            && crate::product::account::is_pro(cx)
             && self.flag("dictation_enabled")
             && self.is_current_run(owner, access_epoch)
             && !self.controller.cancelled()
@@ -583,7 +581,7 @@ impl Dictation {
         if self.preferences.is_none() {
             return;
         }
-        let pro = crate::product::account::is_pro(cx);
+        let pro = true;
         let enabled = self.flag("dictation_enabled");
         let meeting = LiveState::global(cx).is_some_and(|live| live.read(cx).current().is_some());
         let capturing = self.status.read(cx).capturing_shortcut;
@@ -1474,25 +1472,6 @@ impl Dictation {
             let _ = this.update(cx, |this, cx| {
                 let current = this.is_current_run(&run_owner, run_epoch);
                 let deliverable = this.can_deliver_run(&run_owner, run_epoch, cx);
-                if inserted.is_ok()
-                    && deliverable
-                    && let Some((source, stop_to_text_ms, transcript_ms, insert_ms)) =
-                        completed_metrics
-                {
-                    crate::telemetry::track(
-                        "dictation_completed",
-                        &[
-                            ("surface", serde_json::json!("system")),
-                            ("source", serde_json::json!(source)),
-                            ("refined", serde_json::json!(false)),
-                            ("delivery", serde_json::json!("insert")),
-                            ("stop_to_text_ms", serde_json::json!(stop_to_text_ms)),
-                            ("transcript_ms", serde_json::json!(transcript_ms)),
-                            ("refine_ms", serde_json::json!(0)),
-                            ("insert_ms", serde_json::json!(insert_ms)),
-                        ],
-                    );
-                }
                 if let Err(error) = inserted
                     && deliverable
                 {
@@ -1925,7 +1904,6 @@ mod tests {
         use std::sync::Mutex;
 
         use crate::platform::shortcuts::BoundShortcut;
-        use crate::product::account::{self, Account, Claims, User};
 
         type ConfigureCalls = Arc<Mutex<Vec<(Option<String>, bool)>>>;
 
@@ -2012,25 +1990,7 @@ mod tests {
 
         let spy = PortalSpy::default();
         let (outcome_tx, outcome_rx) = futures::channel::mpsc::unbounded();
-        let status = cx.update(|cx| {
-            account::set(
-                Account {
-                    user: Some(User {
-                        id: "user-1".into(),
-                        email: None,
-                        created_at: None,
-                    }),
-                    claims: Some(Claims {
-                        entitlements: vec!["hyprnote_pro".into()],
-                        subscription_status: Some("active".into()),
-                        ..Claims::default()
-                    }),
-                    ..Account::default()
-                },
-                cx,
-            );
-            DictationStatus::install(cx)
-        });
+        let status = cx.update(|cx| DictationStatus::install(cx));
         let initial = futures::executor::block_on(async {
             let watch = settings::watch(&runtime).unwrap().receive().await.unwrap();
             let snapshot = settings::decode(&watch.snapshots.borrow().rows).unwrap();
@@ -2237,8 +2197,6 @@ mod tests {
     ) {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-        use crate::product::account::{self, Account, Claims, User};
-
         #[derive(Clone)]
         struct FailingNativeSpy {
             should_fail: Arc<AtomicBool>,
@@ -2298,25 +2256,7 @@ mod tests {
             should_fail: Arc::new(AtomicBool::new(true)),
             configure_calls: Arc::new(AtomicUsize::new(0)),
         };
-        let status = cx.update(|cx| {
-            account::set(
-                Account {
-                    user: Some(User {
-                        id: "user-1".into(),
-                        email: None,
-                        created_at: None,
-                    }),
-                    claims: Some(Claims {
-                        entitlements: vec!["hyprnote_pro".into()],
-                        subscription_status: Some("active".into()),
-                        ..Claims::default()
-                    }),
-                    ..Account::default()
-                },
-                cx,
-            );
-            DictationStatus::install(cx)
-        });
+        let status = cx.update(|cx| DictationStatus::install(cx));
         let initial = futures::executor::block_on(async {
             let watch = settings::watch(&runtime).unwrap().receive().await.unwrap();
             let snapshot = settings::decode(&watch.snapshots.borrow().rows).unwrap();
@@ -2400,23 +2340,6 @@ mod tests {
 
         drop(dictation);
         futures::executor::block_on(runtime.shutdown()).unwrap();
-    }
-
-    fn pro_account() -> crate::product::account::Account {
-        use crate::product::account::{Account, Claims, User};
-        Account {
-            user: Some(User {
-                id: "user-1".into(),
-                email: None,
-                created_at: None,
-            }),
-            claims: Some(Claims {
-                entitlements: vec!["hyprnote_pro".into()],
-                subscription_status: Some("active".into()),
-                ..Claims::default()
-            }),
-            ..Account::default()
-        }
     }
 
     fn test_providers(runtime: RuntimeHandle) -> ProviderServices {
@@ -2532,7 +2455,6 @@ mod tests {
             transcribe,
         });
         let status = cx.update(|cx| {
-            crate::product::account::set(pro_account(), cx);
             cx.set_global(test_providers(runtime.clone()));
             DictationStatus::install(cx)
         });
@@ -2790,7 +2712,6 @@ mod tests {
         });
 
         let status = cx.update(|cx| {
-            crate::product::account::set(pro_account(), cx);
             cx.set_global(test_providers(runtime.clone()));
             DictationStatus::install(cx)
         });
@@ -2893,8 +2814,11 @@ mod tests {
             assert_eq!(this.controller.phase(), Phase::Transcribing);
             assert_eq!(status.read(cx).phase, Phase::Transcribing);
         });
-        cx.update(|cx| {
-            crate::product::account::set(crate::product::account::Account::default(), cx)
+        dictation.update(cx, |this, cx| {
+            let mut snapshot = (*this.preferences.as_ref().unwrap()).as_ref().clone();
+            snapshot.get_mut("dictation_enabled").unwrap().value = serde_json::json!(false);
+            this.preferences = Some(Arc::new(snapshot));
+            this.sync(cx);
         });
         cx.run_until_parked();
         dictation.read_with(cx, |this, cx| {
@@ -2903,8 +2827,13 @@ mod tests {
             assert!(matches!(this.overlay, OverlayState::Closed));
         });
         let _ = tx2_release_tx.send("stale disarmed transcript".into());
-        cx.update(|cx| crate::product::account::set(pro_account(), cx));
-        settle_until(cx, "dictation did not re-arm after Pro restore", |cx| {
+        dictation.update(cx, |this, cx| {
+            let mut snapshot = (*this.preferences.as_ref().unwrap()).as_ref().clone();
+            snapshot.get_mut("dictation_enabled").unwrap().value = serde_json::json!(true);
+            this.preferences = Some(Arc::new(snapshot));
+            this.sync(cx);
+        });
+        settle_until(cx, "dictation did not re-arm after re-enable", |cx| {
             status.read_with(cx, |status, _| status.ready)
         });
         dictation.update(cx, |this, cx| this.shortcut(ShortcutEvent::Pressed, cx));
@@ -2986,7 +2915,6 @@ mod tests {
         });
 
         let status = cx.update(|cx| {
-            crate::product::account::set(pro_account(), cx);
             cx.set_global(test_providers(runtime.clone()));
             DictationStatus::install(cx)
         });
@@ -3412,7 +3340,6 @@ mod tests {
         });
 
         let status = cx.update(|cx| {
-            crate::product::account::set(pro_account(), cx);
             cx.set_global(test_providers(runtime.clone()));
             DictationStatus::install(cx)
         });
@@ -3450,17 +3377,19 @@ mod tests {
                 .unwrap(),
             "finish worker must produce a non-empty transcript rather than early cancellation"
         );
-        cx.update(|cx| {
-            crate::product::account::set(crate::product::account::Account::default(), cx);
-            dictation.update(cx, |this, cx| this.sync(cx));
+        dictation.update(cx, |this, cx| {
+            let mut snapshot = (*this.preferences.as_ref().unwrap()).as_ref().clone();
+            snapshot.get_mut("dictation_enabled").unwrap().value = serde_json::json!(false);
+            this.preferences = Some(Arc::new(snapshot));
+            this.sync(cx);
         });
         assert!(
             wav_path.exists(),
-            "GPUI delivery must still be pending after Pro expiry so can_deliver_run is exercised"
+            "GPUI delivery must still be pending after disarm so can_deliver_run is exercised"
         );
         settle_until(
             cx,
-            "late finish did not discard wav after Pro expiry",
+            "late finish did not discard wav after disarm",
             |_| !wav_path.exists(),
         );
         status.read_with(cx, |status, _| {
@@ -3470,7 +3399,12 @@ mod tests {
         assert!(inserted.lock().unwrap().is_empty());
 
         *next_transcript.lock().unwrap() = "pre-disable secret".into();
-        cx.update(|cx| crate::product::account::set(pro_account(), cx));
+        dictation.update(cx, |this, cx| {
+            let mut snapshot = (*this.preferences.as_ref().unwrap()).as_ref().clone();
+            snapshot.get_mut("dictation_enabled").unwrap().value = serde_json::json!(true);
+            this.preferences = Some(Arc::new(snapshot));
+            this.sync(cx);
+        });
         settle_until(cx, "dictation did not re-arm", |cx| {
             status.read_with(cx, |status, _| status.ready)
         });
@@ -3642,7 +3576,6 @@ mod tests {
         let spy = PortalGateSpy::default();
         let (outcome_tx, outcome_rx) = futures::channel::mpsc::unbounded();
         let status = cx.update(|cx| {
-            crate::product::account::set(pro_account(), cx);
             cx.set_global(test_providers(runtime.clone()));
             DictationStatus::install(cx)
         });

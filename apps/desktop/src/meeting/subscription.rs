@@ -1818,14 +1818,6 @@ fn report_refresh_refusal(
     {
         return None;
     }
-    crate::telemetry::capture_operational_error_with_status_and_code(
-        "subscription_refresh",
-        Some("refresh"),
-        "Subscription refresh refused",
-        Some(provider),
-        Some(code),
-        Some(oauth_error_code(body)),
-    );
     Some(oauth_error_detail(body).unwrap_or_else(|| status.to_string()))
 }
 
@@ -4706,50 +4698,6 @@ mod tests {
         );
 
         runtime.shutdown().await.unwrap();
-    }
-
-    #[test]
-    fn refused_refresh_reports_only_its_oauth_code_and_status_to_sentry() {
-        use reqwest::StatusCode;
-
-        let _consent = crate::telemetry::consent_test_guard();
-        for (provider, status, body, expected) in [
-            (
-                "claude",
-                StatusCode::BAD_REQUEST,
-                json!({"error": "invalid_grant", "error_description": "Refresh token not found or invalid"}),
-                "invalid_grant",
-            ),
-            (
-                "claude",
-                StatusCode::BAD_REQUEST,
-                json!({"error": {"code": "private_code_123", "message": "private message"}}),
-                "other",
-            ),
-            (
-                "chatgpt",
-                StatusCode::UNAUTHORIZED,
-                json!({"code": "refresh_token_reused"}),
-                "refresh_token_reused",
-            ),
-        ] {
-            crate::telemetry::set_crash_reporting_enabled(true);
-            let reports = crate::telemetry::capture_sanitized(|| {
-                let reason = report_refresh_refusal(provider, status, &Default::default(), &body);
-                assert!(reason.is_some());
-            });
-            crate::telemetry::set_crash_reporting_enabled(false);
-
-            assert_eq!(reports.len(), 1);
-            let tag = |key: &str| reports[0].tags.get(key).map(String::as_str);
-            assert_eq!(tag("anarlog.operation"), Some("subscription_refresh"));
-            assert_eq!(tag("error.code"), Some(expected));
-            assert_eq!(tag("http.response.status_code"), Some(status.as_str()));
-            let sent = serde_json::to_string(&reports[0]).unwrap();
-            assert!(!sent.contains("Refresh token not found"), "{sent}");
-            assert!(!sent.contains("private_code_123"), "{sent}");
-            assert!(!sent.contains("private message"), "{sent}");
-        }
     }
 
     struct PlanFixture {

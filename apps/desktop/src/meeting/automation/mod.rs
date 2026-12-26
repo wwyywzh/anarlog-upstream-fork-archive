@@ -171,40 +171,23 @@ impl MeetingAutomation {
             platform.start(Arc::new(move |signal| {
                 let _ = send.unbounded_send(signal);
             }));
-            let apps = crate::meeting::schedule::apps::installed(cx);
             tasks.push(cx.spawn(async move |this, cx| {
-                if let Some(apps) = apps {
-                    match cx
-                        .background_spawn(async move { apps.mic_apps().await })
-                        .await
-                    {
-                        Ok(on_mic) => {
-                            this.update(cx, |this, cx| this.add_on_mic(on_mic, cx)).ok();
-                        }
-                        Err(error) => tracing::warn!(%error, "failed to read microphone usage"),
-                    }
+                let apps = cx
+                    .background_spawn(async move {
+                        anlg_detect::list_mic_using_apps()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|app| MicApp::new(app.id, app.name))
+                            .collect::<Vec<_>>()
+                    })
+                    .await;
+                if !apps.is_empty() {
+                    this.update(cx, |this, cx| this.add_on_mic(apps, cx)).ok();
                 }
                 while let Some(signal) = signals.next().await {
                     if this.update(cx, |this, cx| this.signal(signal, cx)).is_err() {
                         break;
                     }
-                }
-            }));
-            tasks.push(cx.spawn(async move |this, cx| {
-                loop {
-                    let reminders = this.update(cx, |this, _| this.reminder_query());
-                    match reminders {
-                        Ok(Some(reply)) => {
-                            let events = async { reply?.receive().await }.await;
-                            let _ = this.update(cx, |this, cx| match events {
-                                Ok(events) => this.remind(&events, cx),
-                                Err(error) => tracing::warn!(%error, "event reminders failed"),
-                            });
-                        }
-                        Ok(None) => {}
-                        Err(_) => break,
-                    }
-                    cx.background_executor().timer(REMINDER_INTERVAL).await;
                 }
             }));
         }
@@ -310,16 +293,6 @@ impl MeetingAutomation {
             .as_mut()
             .ok_or_else(|| ServiceError::Unsupported("Notifications are not installed".into()))?;
         let shown = notifications.show(notification, Instant::now())?;
-        if shown {
-            crate::telemetry::track(
-                "notification_shown",
-                &[
-                    ("source_type", json!(source_type)),
-                    ("is_persistent", json!(is_persistent)),
-                    ("has_options", json!(has_options)),
-                ],
-            );
-        }
         Ok(shown)
     }
 
@@ -523,88 +496,6 @@ impl MeetingAutomation {
             .notifications
             .as_mut()
             .and_then(|notifications| notifications.action(&key, action, Instant::now()).ok());
-        if let Some(ctx) = &context {
-            let source_type = Self::notification_source_kind(ctx.source.as_ref());
-            let action_name = |chosen: NotificationAction| match chosen {
-                NotificationAction::JoinAndRecord => "join_and_record",
-                NotificationAction::OpenMeeting => "open_meeting",
-            };
-            match (action, ctx.action) {
-                (Action::Confirm, _) => {
-                    crate::telemetry::track("collapsed_confirm", &[]);
-                    crate::telemetry::track(
-                        "notification_actioned",
-                        &[
-                            ("source_type", json!(source_type)),
-                            ("action", json!("confirm")),
-                        ],
-                    );
-                }
-                (Action::Accept, Some(chosen)) => {
-                    crate::telemetry::track(
-                        "notification_actioned",
-                        &[
-                            ("source_type", json!(source_type)),
-                            ("action", json!(action_name(chosen))),
-                        ],
-                    );
-                }
-                (Action::Accept, None) => {
-                    crate::telemetry::track("expanded_accept", &[]);
-                    crate::telemetry::track(
-                        "notification_actioned",
-                        &[
-                            ("source_type", json!(source_type)),
-                            ("action", json!("accept")),
-                        ],
-                    );
-                }
-                (Action::Option(_), Some(chosen)) => {
-                    crate::telemetry::track(
-                        "notification_actioned",
-                        &[
-                            ("source_type", json!(source_type)),
-                            ("action", json!(action_name(chosen))),
-                        ],
-                    );
-                }
-                (Action::Option(option_index), None) => {
-                    crate::telemetry::track("option_selected", &[]);
-                    crate::telemetry::track(
-                        "notification_actioned",
-                        &[
-                            ("source_type", json!(source_type)),
-                            ("action", json!("option_selected")),
-                            ("option_index", json!(option_index)),
-                        ],
-                    );
-                }
-                (Action::Dismiss, _) => {
-                    crate::telemetry::track("dismiss", &[]);
-                    crate::telemetry::track(
-                        "notification_dismissed",
-                        &[("source_type", json!(source_type))],
-                    );
-                }
-                (Action::Timeout, _) => {
-                    crate::telemetry::track("collapsed_timeout", &[]);
-                    crate::telemetry::track(
-                        "notification_timed_out",
-                        &[("source_type", json!(source_type))],
-                    );
-                }
-                (Action::Footer, _) => {
-                    crate::telemetry::track("footer_action", &[]);
-                    crate::telemetry::track(
-                        "notification_actioned",
-                        &[
-                            ("source_type", json!(source_type)),
-                            ("action", json!("footer_action")),
-                        ],
-                    );
-                }
-            }
-        }
         cx.emit(Observed::Notification {
             key: key.clone(),
             action,
@@ -641,48 +532,13 @@ impl MeetingAutomation {
 
     fn listen(
         &mut self,
-        event: Option<String>,
+        _event: Option<String>,
         triggers: Vec<String>,
-        listen: Option<bool>,
-        join: bool,
+        _listen: Option<bool>,
+        _join: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(event) = event else {
-            cx.emit(Request::NewMeeting(triggers));
-            return;
-        };
-        let runtime = self.runtime.clone();
-        let viewer = self.viewer.clone();
-        cx.spawn(async move |this, cx| {
-            let result = async {
-                let session = crate::workspace::calendar::open_event(
-                    &runtime,
-                    event.as_str().into(),
-                    viewer,
-                )?
-                .receive()
-                .await?;
-                let listen = match listen {
-                    Some(listen) => listen,
-                    None => event_started(&runtime, event.clone())?.receive().await?,
-                };
-                Ok::<_, ServiceError>((session, listen))
-            }
-            .await;
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok((session, listen)) => {
-                        this.bind_triggers(&session, triggers, cx);
-                        cx.emit(Request::OpenSession { session, listen })
-                    }
-                    Err(error) => tracing::warn!(%error, "notification note not opened"),
-                }
-                if join {
-                    this.open_meeting(event, cx);
-                }
-            });
-        })
-        .detach();
+        cx.emit(Request::NewMeeting(triggers));
     }
 
     pub fn bind_triggers(&mut self, session: &SessionId, triggers: Vec<String>, cx: &App) {
@@ -929,7 +785,9 @@ fn reminder_events(runtime: &RuntimeHandle) -> Result<desktop_runtime::Reply<Vec
                 Some(ReminderEvent {
                     id: text(row, "id"),
                     title: text(row, "title"),
-                    start: crate::workspace::calendar::parse_instant(&text(row, "started_at"))?,
+                    start: chrono::DateTime::parse_from_rfc3339(&text(row, "started_at"))
+                        .ok()
+                        .map(|dt| dt.with_timezone(&Utc))?,
                     meeting_link: text(row, "meeting_link"),
                 })
             })
@@ -998,7 +856,11 @@ fn event_started(runtime: &RuntimeHandle, event: String) -> Result<desktop_runti
             .map_err(failure)?;
         Ok(rows
             .first()
-            .and_then(|row| crate::workspace::calendar::parse_instant(&text(row, "started_at")))
+            .and_then(|row| {
+                chrono::DateTime::parse_from_rfc3339(&text(row, "started_at"))
+                    .ok()
+                    .map(|dt| dt.with_timezone(&Utc))
+            })
             .is_some_and(|start| start <= Utc::now()))
     })
 }
@@ -1028,25 +890,6 @@ pub struct NativePlatform;
 impl NativePlatform {
     pub fn install(cx: &mut App) {
         cx.set_global(Installed(Arc::new(Self)));
-        cx.set_global(crate::meeting::schedule::InstalledNotices(Arc::new(
-            AutomationNotices,
-        )));
-    }
-}
-
-struct AutomationNotices;
-
-impl crate::meeting::schedule::Notices for AutomationNotices {
-    fn trigger_apps(&self, cx: &App) -> Vec<String> {
-        MeetingAutomation::global(cx)
-            .map(|automation| automation.read(cx).trigger_apps().to_vec())
-            .unwrap_or_default()
-    }
-
-    fn show(&self, notification: Notification, cx: &mut App) -> Result<bool> {
-        MeetingAutomation::global(cx)
-            .ok_or_else(|| ServiceError::Unsupported("Notifications are not installed".into()))?
-            .update(cx, |automation, _| automation.show(notification))
     }
 }
 
@@ -1214,302 +1057,6 @@ pub(crate) mod tests {
         assert!(cx.read(|cx| !crate::application::lock::is_gated(cx)));
         assert!(!ready(cx).contains("Board offsite"));
 
-        block_on(runtime.shutdown()).unwrap();
-    }
-
-    fn insert_event(runtime: &RuntimeHandle, id: &'static str) {
-        let reply = runtime
-            .submit(move |services| async move {
-                services
-                    .executor
-                    .execute(
-                        format!(
-                            "INSERT INTO events(id, title, started_at, ended_at, is_all_day, participants_json) \
-                             VALUES ('{id}', '{id}', '2026-12-13T01:00:00Z', '2026-12-13T02:00:00Z', 0, '[]')"
-                        ),
-                        vec![],
-                    )
-                    .await
-                    .map(|_| ())
-                    .map_err(failure)
-            })
-            .unwrap();
-        futures::executor::block_on(reply.receive()).unwrap();
-    }
-
-    fn answered(runtime: &RuntimeHandle, cx: &mut gpui::VisualTestContext) {
-        cx.run_until_parked();
-        let flushed = runtime.submit(|_| async { Ok(()) }).unwrap();
-        futures::executor::block_on(flushed.receive()).unwrap();
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn triggers_set_by_join_survive_the_previous_recordings_end(cx: &mut gpui::TestAppContext) {
-        use crate::meeting::live::{LiveMeeting, SessionMode};
-        use futures::executor::block_on;
-
-        cx.executor().allow_parking();
-        let directory = tempfile::tempdir().unwrap();
-        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
-            database: directory.path().join("library.sqlite"),
-        })
-        .unwrap();
-        block_on(ready.receive()).unwrap();
-        insert_event(&runtime, "ev-zoom");
-        let next =
-            crate::workspace::calendar::open_event(&runtime, "ev-zoom".into(), None).unwrap();
-        let next = block_on(next.receive()).unwrap();
-        let live = cx.update(LiveState::install);
-        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
-        let automation = cx.update(|window, cx| {
-            cx.new(|cx| MeetingAutomation::new(runtime.clone(), None, window, cx))
-        });
-        let set =
-            |session: &SessionId, mode: Option<SessionMode>, cx: &mut gpui::VisualTestContext| {
-                let meeting = mode.map(|mode| LiveMeeting::new(session.clone(), mode));
-                live.update(cx, |live, cx| live.set(meeting, cx));
-                cx.run_until_parked();
-            };
-        let triggers = |cx: &mut gpui::VisualTestContext| {
-            automation.read_with(cx, |automation, _| automation.trigger_apps().to_vec())
-        };
-
-        let last = SessionId("s-last".into());
-        set(&last, Some(SessionMode::Active), cx);
-        set(&last, Some(SessionMode::Finalizing), cx);
-        automation.update(cx, |automation, cx| {
-            automation.listen(
-                Some("ev-zoom".into()),
-                vec!["us.zoom.xos".into()],
-                Some(true),
-                false,
-                cx,
-            )
-        });
-        answered(&runtime, cx);
-        set(&last, None, cx);
-        assert_eq!(triggers(cx), ["us.zoom.xos"]);
-
-        set(&next, Some(SessionMode::Active), cx);
-        assert_eq!(triggers(cx), ["us.zoom.xos"]);
-        set(&next, Some(SessionMode::Finalizing), cx);
-        set(&next, None, cx);
-        assert!(triggers(cx).is_empty());
-
-        block_on(runtime.shutdown()).unwrap();
-    }
-
-    #[gpui::test]
-    fn a_notifications_triggers_never_reach_an_unrelated_recording(cx: &mut gpui::TestAppContext) {
-        use crate::meeting::live::{LiveMeeting, SessionMode};
-        use futures::executor::block_on;
-
-        cx.executor().allow_parking();
-        let directory = tempfile::tempdir().unwrap();
-        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
-            database: directory.path().join("library.sqlite"),
-        })
-        .unwrap();
-        block_on(ready.receive()).unwrap();
-        insert_event(&runtime, "ev-zoom");
-        let saving =
-            crate::workspace::calendar::open_event(&runtime, "ev-zoom".into(), None).unwrap();
-        let saving = block_on(saving.receive()).unwrap();
-        let live = cx.update(LiveState::install);
-        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
-        let automation = cx.update(|window, cx| {
-            cx.new(|cx| MeetingAutomation::new(runtime.clone(), None, window, cx))
-        });
-        let opened = Arc::new(Mutex::new(Vec::new()));
-        let _opened = cx.update(|_, cx| {
-            let opened = opened.clone();
-            cx.subscribe(&automation, move |_, request: &Request, _| {
-                if let Request::OpenSession { session, listen } = request {
-                    opened.lock().unwrap().push((session.clone(), *listen));
-                }
-            })
-        });
-        let set =
-            |session: &SessionId, mode: Option<SessionMode>, cx: &mut gpui::VisualTestContext| {
-                let meeting = mode.map(|mode| LiveMeeting::new(session.clone(), mode));
-                live.update(cx, |live, cx| live.set(meeting, cx));
-                cx.run_until_parked();
-            };
-
-        set(&saving, Some(SessionMode::Active), cx);
-        set(&saving, Some(SessionMode::Finalizing), cx);
-        automation.update(cx, |automation, cx| {
-            automation.listen(
-                Some("ev-zoom".into()),
-                vec!["us.zoom.xos".into()],
-                Some(true),
-                false,
-                cx,
-            )
-        });
-        answered(&runtime, cx);
-        assert_eq!(*opened.lock().unwrap(), [(saving.clone(), true)]);
-        set(&saving, None, cx);
-
-        let manual = SessionId("s-manual".into());
-        set(&manual, Some(SessionMode::Active), cx);
-        assert!(
-            automation.read_with(cx, |automation, _| automation.trigger_apps().is_empty()),
-            "an unrelated recording starts without the saving note's triggers"
-        );
-
-        set(&manual, Some(SessionMode::Finalizing), cx);
-        automation.update(cx, |automation, cx| {
-            automation.listen(
-                Some("ev-deleted".into()),
-                vec!["com.microsoft.teams2".into()],
-                Some(true),
-                false,
-                cx,
-            )
-        });
-        answered(&runtime, cx);
-        set(&manual, None, cx);
-        let later = SessionId("s-later".into());
-        set(&later, Some(SessionMode::Active), cx);
-        assert!(
-            automation.read_with(cx, |automation, _| automation.trigger_apps().is_empty()),
-            "a recording starts without the apps of a notification that never opened its note"
-        );
-
-        set(&later, Some(SessionMode::Finalizing), cx);
-        automation.update(cx, |automation, cx| {
-            automation.listen(None, vec!["us.zoom.xos".into()], Some(true), false, cx)
-        });
-        set(&later, None, cx);
-        let after = SessionId("s-after".into());
-        set(&after, Some(SessionMode::Active), cx);
-        assert!(
-            automation.read_with(cx, |automation, _| automation.trigger_apps().is_empty()),
-            "a recording starts without the apps of a New meeting that never started"
-        );
-
-        set(&after, None, cx);
-        for app in ["us.zoom.xos", "com.microsoft.teams2"] {
-            automation.update(cx, |automation, cx| {
-                automation.listen(
-                    Some("ev-zoom".into()),
-                    vec![app.into()],
-                    Some(true),
-                    false,
-                    cx,
-                )
-            });
-            answered(&runtime, cx);
-        }
-        assert_eq!(
-            automation.read_with(cx, |automation, _| automation.trigger_apps().to_vec()),
-            ["com.microsoft.teams2"]
-        );
-
-        block_on(runtime.shutdown()).unwrap();
-    }
-
-    #[gpui::test]
-    fn apps_detected_while_the_next_recording_loads_stay_with_it(cx: &mut gpui::TestAppContext) {
-        use crate::meeting::{
-            capture::{CaptureConfig, CaptureService, StartResolver},
-            live::{LiveMeeting, SessionMode},
-            playback::Playback,
-        };
-        use futures::{FutureExt as _, executor::block_on};
-
-        struct Vault(PathBuf);
-        impl anlg_storage::StorageRuntime for Vault {
-            fn global_base(&self) -> std::result::Result<PathBuf, anlg_storage::Error> {
-                Ok(self.0.clone())
-            }
-            fn vault_base(&self) -> std::result::Result<PathBuf, anlg_storage::Error> {
-                Ok(self.0.clone())
-            }
-        }
-
-        cx.executor().allow_parking();
-        let directory = tempfile::tempdir().unwrap();
-        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
-            database: directory.path().join("library.sqlite"),
-        })
-        .unwrap();
-        block_on(ready.receive()).unwrap();
-        insert_event(&runtime, "ev-zoom");
-        insert_event(&runtime, "ev-webex");
-        let next =
-            crate::workspace::calendar::open_event(&runtime, "ev-zoom".into(), None).unwrap();
-        let next = block_on(next.receive()).unwrap();
-        let (release, held) = futures::channel::oneshot::channel::<()>();
-        let held = held.shared();
-        let resolver: StartResolver = Arc::new(move |_| {
-            let held = held.clone();
-            Box::pin(async move {
-                let _ = held.await;
-                Err::<CaptureConfig, _>(ServiceError::Closed)
-            })
-        });
-        let capture = CaptureService::spawn(
-            runtime.clone(),
-            Arc::new(anlg_audio_mock::MockAudio::new(1)),
-            Arc::new(Vault(directory.path().to_path_buf())),
-            resolver,
-        )
-        .unwrap();
-        let settled = |done: fn(Phase) -> bool| {
-            for _ in 0..500 {
-                if done(capture.take_update(u64::MAX).phase) {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            panic!("timed out waiting for the capture");
-        };
-        let _start = capture.start(next.clone()).unwrap();
-        settled(|phase| phase == Phase::Loading);
-        cx.update(|cx| {
-            cx.set_global(MeetingServices {
-                capture: capture.clone(),
-                playback: Playback::spawn().unwrap(),
-                vault: directory.path().to_path_buf(),
-            })
-        });
-        let live = cx.update(LiveState::install);
-        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
-        let automation = cx.update(|window, cx| {
-            cx.new(|cx| MeetingAutomation::new(runtime.clone(), None, window, cx))
-        });
-        let set = |session: &SessionId, mode: SessionMode, cx: &mut gpui::VisualTestContext| {
-            let meeting = LiveMeeting::new(session.clone(), mode);
-            live.update(cx, |live, cx| live.set(Some(meeting), cx));
-            cx.run_until_parked();
-        };
-        let listen = |event: &str, app: &str, cx: &mut gpui::VisualTestContext| {
-            automation.update(cx, |automation, cx| {
-                automation.listen(Some(event.into()), vec![app.into()], Some(true), false, cx)
-            })
-        };
-
-        set(&SessionId("s-last".into()), SessionMode::Finalizing, cx);
-        listen("ev-webex", "Cisco-Systems.Spark", cx);
-        listen("ev-zoom", "us.zoom.xos", cx);
-        automation.update(cx, |automation, cx| {
-            let teams = MicApp::new("com.microsoft.teams2", "Microsoft Teams");
-            automation.mic_detected("k".into(), vec![teams], cx)
-        });
-        answered(&runtime, cx);
-        set(&next, SessionMode::Active, cx);
-        let mut triggers =
-            automation.read_with(cx, |automation, _| automation.trigger_apps().to_vec());
-        triggers.sort();
-        assert_eq!(triggers, ["com.microsoft.teams2", "us.zoom.xos"]);
-
-        release.send(()).unwrap();
-        settled(|phase| matches!(phase, Phase::Idle | Phase::Failed));
-        drop(cx.update(|_, cx| cx.remove_global::<MeetingServices>()));
-        drop(capture);
         block_on(runtime.shutdown()).unwrap();
     }
 

@@ -25,7 +25,6 @@ pub mod provider;
 pub mod recovery;
 pub(crate) mod resend;
 pub mod retention;
-pub mod schedule;
 pub mod speaker;
 pub mod store;
 pub mod subscription;
@@ -566,26 +565,9 @@ impl MeetingPane {
                 Ok(reply) => reply.receive().await,
                 Err(error) => Err(error),
             };
+            let _ = (speaker_assignment, created_speaker);
             let _ = this.update(cx, |this, cx| match result {
                 Ok(()) => {
-                    if let Some((scope, word_count)) = speaker_assignment {
-                        crate::telemetry::track(
-                            "participant_assigned",
-                            &[
-                                ("assignment_scope", serde_json::json!(scope)),
-                                ("word_count", serde_json::json!(word_count)),
-                            ],
-                        );
-                    }
-                    if created_speaker {
-                        crate::telemetry::track(
-                            "contact_created",
-                            &[
-                                ("entry_point", serde_json::json!("transcript_speaker")),
-                                ("has_email", serde_json::json!(false)),
-                            ],
-                        );
-                    }
                     this.editor = None;
                     this.reload(cx);
                 }

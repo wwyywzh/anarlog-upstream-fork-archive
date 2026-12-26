@@ -263,10 +263,6 @@ mod tests {
         let linux_locale = resolve_time_locale(true, env, || Some("en-US".to_owned()));
         assert_eq!(linux_locale.as_deref(), Some("de_DE.UTF-8"));
         assert_eq!(week_start_for_locale(linux_locale.as_deref()), "monday");
-        assert_eq!(
-            crate::workspace::calendar::week_start("", linux_locale.as_deref()),
-            1
-        );
 
         let lc_all_env = |name: &str| match name {
             "LC_ALL" => Some("en_US.UTF-8".to_owned()),

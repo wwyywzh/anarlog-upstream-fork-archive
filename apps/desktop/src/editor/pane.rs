@@ -9,7 +9,7 @@ use std::{
 };
 
 use desktop_runtime::{
-    AttachmentId, CancellationToken, DocumentId, DocumentSnapshot, DocumentWatchEvent, HumanId,
+    AttachmentId, CancellationToken, DocumentId, DocumentSnapshot, DocumentWatchEvent,
     ServiceError, SessionId,
 };
 use futures::{StreamExt, channel::oneshot};
@@ -635,45 +635,7 @@ impl EditorPane {
         let read_only = NoteHolds::held(cx, &init.session_id);
         cx.observe_global::<NoteHolds>(|this, cx| this.apply_read_only(cx))
             .detach();
-        cx.observe_global::<crate::product::account::Account>(|_, cx| cx.notify())
-            .detach();
-        cx.observe_global::<crate::product::cloud::attachments::CloudSyncPreference>(|this, cx| {
-            this.device_cloud_sync_enabled =
-                Some(crate::product::cloud::attachments::cloud_sync_enabled(cx));
-            cx.notify();
-        })
-        .detach();
-        cx.observe_global::<crate::product::cloud::attachments::AttachmentsSynced>(|this, cx| {
-            let generation = cx
-                .try_global::<crate::product::cloud::attachments::AttachmentsSynced>()
-                .map_or(0, |synced| synced.0);
-            super::AttachmentService::notify_synced(generation);
-            if let Some(service) = this.attachment_service.take() {
-                this.attachment_service = Some(service.with_generation(generation));
-            }
-            cx.notify();
-        })
-        .detach();
-        let device_cloud_sync_enabled = cx
-            .try_global::<crate::product::cloud::attachments::CloudSyncPreference>()
-            .map(|pref| pref.0);
-        if device_cloud_sync_enabled.is_none() {
-            let runtime = context.runtime.clone();
-            let check = cx
-                .background_executor()
-                .spawn(async move { read_cloud_sync_enabled(&runtime).await });
-            cx.spawn(async move |entity, cx| {
-                if let Ok(enabled) = check.await {
-                    let _ = entity.update(cx, |this, cx| {
-                        if this.device_cloud_sync_enabled.is_none() {
-                            this.device_cloud_sync_enabled = Some(enabled);
-                            cx.notify();
-                        }
-                    });
-                }
-            })
-            .detach();
-        }
+        let device_cloud_sync_enabled = Some(false);
         let focus = cx.focus_handle().tab_stop(true);
         cx.on_focus(&focus, window, |this, _, _| this.focused = true)
             .detach();
@@ -3778,21 +3740,16 @@ impl EditorPane {
                 .any(|handle| handle.is_focused(window))
     }
 
-    fn is_cloud_sync_enabled(&self, cx: &App) -> bool {
-        self.device_cloud_sync_enabled
-            .unwrap_or_else(|| crate::product::cloud::attachments::cloud_sync_enabled(cx))
+    fn is_cloud_sync_enabled(&self, _cx: &App) -> bool {
+        false
     }
 
-    fn can_manage_cloud_backup_base(&self, cx: &App) -> bool {
-        !self.read_only
-            && self.backend != EditorBackend::External
-            && crate::product::account::current(cx).signed_in()
+    fn can_manage_cloud_backup_base(&self, _cx: &App) -> bool {
+        false
     }
 
-    pub(crate) fn can_enable_cloud_backup(&self, cx: &App) -> bool {
-        self.can_manage_cloud_backup_base(cx)
-            && crate::product::account::is_pro(cx)
-            && self.is_cloud_sync_enabled(cx)
+    pub(crate) fn can_enable_cloud_backup(&self, _cx: &App) -> bool {
+        false
     }
 
     pub(crate) fn can_disable_cloud_backup(&self, cx: &App) -> bool {
@@ -3893,24 +3850,15 @@ impl EditorPane {
         }
         cx.spawn(async move |entity, cx| {
             let result = job.await;
-            let synced = matches!(result, Ok(Some(true))).then(|| {
-                cx.update(crate::product::cloud::attachments::notify_attachment_sync_changed)
-            });
             let _ = entity.update(cx, |this, cx| {
                 if this.attachment_epoch == epoch && this.init.document.id == document_id {
                     this.attachment_backup_pending.remove(&doc_id);
                     match result {
                         Ok(None) => {
                             this.device_cloud_sync_enabled = Some(false);
-                            crate::product::cloud::attachments::set_cloud_sync_enabled(false, cx);
                         }
                         Ok(Some(false)) => {}
                         Ok(Some(true)) => {
-                            if let Some(synced) = synced
-                                && let Some(service) = this.attachment_service.take()
-                            {
-                                this.attachment_service = Some(service.with_generation(synced));
-                            }
                             if let Some(cached) = this.attachment_previews.get_mut(&doc_id) {
                                 cached.generation = 0;
                             }
@@ -6260,43 +6208,19 @@ impl EditorPane {
                     return;
                 }
                 if span.node.kind() == "appLink" {
-                    let resources = self.model.as_ref().map(|model| {
-                        crate::workspace::task::sibling_resources(
-                            &model.document,
-                            start,
-                            &span.node.value(),
-                        )
-                    });
-                    match resources.filter(|resources| !resources.is_empty()) {
-                        Some(resources) => cx.emit(EditorRequest::OpenTask(
-                            crate::workspace::task::route(&resources),
-                        )),
-                        None => {
-                            if let Some(url) =
-                                span.node.attr("url").and_then(serde_json::Value::as_str)
-                                && clipboard::openable_link(url)
-                            {
-                                cx.emit(EditorEvent::OpenLink(url.into()));
-                            }
-                        }
-                    }
-                    return;
-                }
-                if span.node.kind() == "mention-@"
-                    && span.node.attr("type").and_then(serde_json::Value::as_str) == Some("human")
-                {
-                    if let Some(id) = span.node.attr("id").and_then(serde_json::Value::as_str) {
-                        cx.emit(EditorEvent::MentionHuman(HumanId(id.into())));
+                    if let Some(url) = span.node.attr("url").and_then(serde_json::Value::as_str)
+                        && clipboard::openable_link(url)
+                    {
+                        cx.emit(EditorEvent::OpenLink(url.into()));
                     }
                     return;
                 }
                 if span.node.kind() == "mention-@"
                     && let Some(id) = span.node.attr("id").and_then(serde_json::Value::as_str)
                 {
-                    match span.node.attr("type").and_then(serde_json::Value::as_str) {
-                        Some("session") => cx.emit(EditorRequest::OpenSession(id.into())),
-                        Some("organization") => cx.emit(EditorRequest::OpenOrganization(id.into())),
-                        _ => {}
+                    if span.node.attr("type").and_then(serde_json::Value::as_str) == Some("session")
+                    {
+                        cx.emit(EditorRequest::OpenSession(id.into()));
                     }
                     return;
                 }

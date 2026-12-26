@@ -511,11 +511,7 @@ pub fn overlay(
             }
             let near = chat.clone();
             let press = chat.clone();
-            let cta = if matches!(route, Route::Task(_)) {
-                crate::i18n::t_resolved("Work on this task", cx)
-            } else {
-                crate::i18n::t_resolved("Ask anything", cx)
-            };
+            let cta = crate::i18n::t_resolved("Ask anything", cx);
             Some(
                 div()
                     .when(with_field, |dock| dock.absolute().inset_0())

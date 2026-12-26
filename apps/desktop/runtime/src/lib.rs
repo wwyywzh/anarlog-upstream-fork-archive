@@ -9,7 +9,6 @@ mod search;
 mod shutdown;
 mod startup;
 mod types;
-pub mod updater;
 mod watch;
 
 use std::{
@@ -29,7 +28,6 @@ use tokio::sync::{Semaphore, mpsc, oneshot, watch as state};
 pub use tokio_util::sync::CancellationToken;
 
 pub use abandon::shielded;
-pub use anlg_db_core::report_cloudsync_initialization_failures;
 pub use anlg_search_core::{
     CreatedAtFilter, HighlightRange, SearchDocument, SearchFilters, SearchHit, SearchOptions,
     SearchRequest, SearchResult, Snippet, escape_literal_query,

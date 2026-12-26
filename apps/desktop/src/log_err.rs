@@ -13,34 +13,9 @@ macro_rules! log_err {
 
 #[cfg(test)]
 mod tests {
-    use tracing_subscriber::layer::SubscriberExt as _;
-
-    use crate::telemetry;
-
     #[test]
-    fn each_log_err_call_site_is_its_own_sentry_issue() {
-        let _consent = telemetry::consent_test_guard();
-        telemetry::set_crash_reporting_enabled(true);
-        let mut values = Vec::new();
-        let captured = telemetry::capture_sanitized(|| {
-            tracing::subscriber::with_default(
-                tracing_subscriber::registry().with(telemetry::sentry_tracing_layer()),
-                || {
-                    values.push(crate::log_err!(Err::<u8, _>("the stop failed")));
-                    values.push(crate::log_err!(Err::<u8, _>("the stop failed")));
-                    values.push(crate::log_err!(Ok::<u8, &str>(7)));
-                },
-            );
-        });
-        telemetry::set_crash_reporting_enabled(false);
-
-        assert_eq!(values, [None, None, Some(7)]);
-        let fingerprints = telemetry::fingerprints(&captured);
-        assert_eq!(fingerprints.len(), 2);
-        assert!(fingerprints[0][0].starts_with("desktop_gpui::log_err::tests:"));
-        assert_ne!(
-            fingerprints[0][0], fingerprints[1][0],
-            "the same error from two lines is two issues"
-        );
+    fn log_err_returns_some_on_ok_and_none_on_err() {
+        assert_eq!(crate::log_err!(Err::<u8, _>("the stop failed")), None);
+        assert_eq!(crate::log_err!(Ok::<u8, &str>(7)), Some(7));
     }
 }

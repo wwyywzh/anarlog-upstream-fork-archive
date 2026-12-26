@@ -11,10 +11,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{
-    calendar_rules,
-    mutations::{NOW, cas, failure, statement, transaction},
-};
+use super::mutations::{NOW, cas, failure, statement, transaction};
 use crate::meeting::capture::CaptureService;
 
 pub const MAX_FOLDER_PATH_LENGTH: usize = 200;
@@ -116,10 +113,7 @@ async fn rename_row(executor: &DbExecutor, vault: &Path, base: Value, path: &str
     }
     let fs = filesystem(vault);
     let old = base["path"].as_str();
-    let rules = match old.filter(|old| *old != path) {
-        Some(old) => series_rules(executor, old, Some(&path)).await?,
-        None => None,
-    };
+    let rules: Option<TransactionStatement> = None;
     if old != Some(&path) {
         let collision = executor
             .execute(
@@ -211,7 +205,7 @@ async fn remove(executor: &DbExecutor, vault: &Path, base: Value) -> Result<()> 
         .into_iter()
         .filter(|row| is_in_folder(row["folder_path"].as_str().unwrap_or(""), path))
         .collect();
-    let rules = series_rules(executor, path, None).await?;
+    let rules: Option<TransactionStatement> = None;
     let mut moved = Vec::new();
     for row in &rows {
         let id = row["id"].as_str().unwrap_or("");
@@ -250,30 +244,6 @@ async fn remove(executor: &DbExecutor, vault: &Path, base: Value) -> Result<()> 
         return Err(error);
     }
     Ok(())
-}
-
-async fn series_rules(
-    executor: &DbExecutor,
-    from: &str,
-    to: Option<&str>,
-) -> Result<Option<TransactionStatement>> {
-    let rows = executor
-        .execute(
-            "SELECT value_json FROM app_settings WHERE id=?".into(),
-            vec![json!(calendar_rules::RULES_ID)],
-        )
-        .await
-        .map_err(failure)?;
-    let stored = rows.first().and_then(|row| row["value_json"].as_str());
-    Ok(calendar_rules::folder_moved(stored, from, to).map(|rules| {
-        statement(
-            format!(
-                "UPDATE app_settings SET value_json=?,updated_at={NOW} WHERE id=? AND value_json=?"
-            ),
-            vec![json!(rules), json!(calendar_rules::RULES_ID), json!(stored)],
-            Some(1),
-        )
-    }))
 }
 
 fn rollback_moves(fs: &FsSyncCore, moved: &[(&str, &str)]) -> Result<()> {

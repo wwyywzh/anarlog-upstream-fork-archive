@@ -15,9 +15,8 @@ use gpui::{
 use crate::{
     application::ApplicationView,
     platform::{
-        deeplinks::NativeDeepLinks,
         shortcuts::{NativeShortcuts, is_record_shortcut_id},
-        tray::{NativeTray, TrayAction, TrayAdapter, TrayModel, UpdateMenu},
+        tray::{NativeTray, TrayAction, TrayAdapter, TrayModel},
     },
     recording_shortcut::{RecordingHotkeys, ShortcutHub},
     zoom,
@@ -27,7 +26,6 @@ gpui::actions!(
     native,
     [
         About,
-        CheckUpdate,
         Settings,
         HideApp,
         HideOthers,
@@ -47,25 +45,20 @@ gpui::actions!(
         ToggleFullScreen,
         Minimize,
         Zoom,
-        ReportBug,
-        SuggestFeature,
     ]
 );
 
 const MENU_ONLY: &str = "AnarlogAppMenu";
-const FEEDBACK_URL: &str = "https://anarlog.so/discord";
 
 pub enum NativeEvent {
     Action(TrayAction),
     ToggleRecording,
     About,
     Quit,
-    DeepLink { id: u64, raw: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuState {
-    pub update: (SharedString, bool),
     pub fullscreen: bool,
     pub locale: &'static str,
 }
@@ -82,7 +75,6 @@ pub fn app_menus(state: &MenuState) -> Vec<Menu> {
             SharedString::new_static("Anarlog"),
             vec![
                 MenuItem::action(tr("About Anarlog"), About),
-                MenuItem::action(state.update.0.clone(), CheckUpdate).disabled(!state.update.1),
                 MenuItem::action(tr("Settings"), Settings),
                 MenuItem::separator(),
                 MenuItem::os_submenu(tr("Services"), gpui::SystemMenuType::Services),
@@ -141,13 +133,6 @@ pub fn app_menus(state: &MenuState) -> Vec<Menu> {
                 MenuItem::action(tr("Zoom"), Zoom),
                 MenuItem::separator(),
                 MenuItem::action(tr("Close Window"), CloseWindow),
-            ],
-        ),
-        menu(
-            tr("Help"),
-            vec![
-                MenuItem::action(tr("Report Bug"), ReportBug),
-                MenuItem::action(tr("Suggest Feature"), SuggestFeature),
             ],
         ),
     ]
@@ -234,7 +219,6 @@ fn replay(cx: &mut App, keystroke: &'static str) {
 pub struct NativeEvents {
     sender: mpsc::SyncSender<NativeEvent>,
     receiver: Arc<Mutex<mpsc::Receiver<NativeEvent>>>,
-    links: NativeDeepLinks,
     quits: futures::channel::mpsc::UnboundedSender<()>,
     quit_requests: Arc<Mutex<Option<futures::channel::mpsc::UnboundedReceiver<()>>>>,
 }
@@ -244,15 +228,8 @@ pub struct NativeHandles {
     _shortcuts: Option<Rc<RefCell<ShortcutHub<NativeShortcuts>>>>,
     _portal_outcomes: Option<Task<()>>,
     menus: Rc<RefCell<Option<MenuState>>>,
-    update_menu: Rc<RefCell<UpdateMenu>>,
     _locale_subscription: Option<Subscription>,
     waiting: Waiting,
-}
-
-impl NativeHandles {
-    pub fn set_update_menu(&mut self, update: UpdateMenu) {
-        *self.update_menu.borrow_mut() = update;
-    }
 }
 
 impl NativeEvent {
@@ -305,7 +282,6 @@ impl Default for NativeEvents {
         Self {
             sender,
             receiver: Arc::new(Mutex::new(receiver)),
-            links: NativeDeepLinks::default(),
             quits,
             quit_requests: Arc::new(Mutex::new(Some(quit_requests))),
         }
@@ -313,35 +289,7 @@ impl Default for NativeEvents {
 }
 
 impl NativeEvents {
-    pub fn open_urls(&self, urls: Vec<String>) -> bool {
-        if urls.len() > QUEUE {
-            tracing::warn!(count = urls.len(), "Too many deep links at once");
-            return false;
-        }
-        let mut taken = true;
-        for url in urls {
-            match self.links.receive(&url) {
-                Ok(id) => {
-                    if self
-                        .sender
-                        .try_send(NativeEvent::DeepLink { id, raw: url })
-                        .is_err()
-                    {
-                        let _ = self.links.acknowledge(id);
-                        tracing::warn!("Native event queue is full");
-                        taken = false;
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!("Deep link rejected: {error}");
-                    taken = false;
-                }
-            }
-        }
-        taken
-    }
-
-    pub fn relaunched(&self, urls: Vec<String>) -> bool {
+    pub fn relaunched(&self, _urls: Vec<String>) -> bool {
         let shown = self
             .sender
             .try_send(NativeEvent::Action(TrayAction::Open))
@@ -349,26 +297,10 @@ impl NativeEvents {
         if !shown {
             tracing::warn!("Native event queue is full");
         }
-        if urls.is_empty() {
-            shown
-        } else {
-            self.open_urls(urls)
-        }
-    }
-
-    pub fn has_links(&self) -> bool {
-        [false, true].into_iter().any(|shares| {
-            self.links
-                .pending(shares)
-                .is_ok_and(|links| !links.is_empty())
-        })
+        shown
     }
 
     pub fn install(&self, application: &Application) {
-        let links = self.clone();
-        application.on_open_urls(move |urls| {
-            links.open_urls(urls);
-        });
         let reopen = self.clone();
         application.on_reopen(move |_| reopen.send(NativeEvent::Action(TrayAction::Open)));
     }
@@ -498,26 +430,20 @@ impl NativeEvents {
         #[cfg(target_os = "macos")]
         self.install_quit_keys();
         let locale = crate::i18n::current_locale(cx);
-        let initial_update = UpdateMenu::default();
         let initial_menus = MenuState {
-            update: (initial_update.label_for(locale).into(), true),
             fullscreen: false,
             locale,
         };
         cx.set_menus(app_menus(&initial_menus));
         let menus = Rc::new(RefCell::new(Some(initial_menus)));
-        let update_menu = Rc::new(RefCell::new(initial_update));
         let locale_subscription = cx.observe_global::<crate::i18n::LocaleState>({
             let menus = menus.clone();
-            let update_menu = update_menu.clone();
             move |cx| {
                 let locale = crate::i18n::current_locale(cx);
                 let mut current = menus.borrow_mut();
                 if let Some(state) = current.as_mut()
                     && state.locale != locale
                 {
-                    let update = update_menu.borrow();
-                    state.update = (update.label_for(locale).into(), update.enabled());
                     state.locale = locale;
                     cx.set_menus(app_menus(state));
                 }
@@ -529,7 +455,6 @@ impl NativeEvents {
                 _shortcuts: shortcuts,
                 _portal_outcomes: portal_outcomes_task,
                 menus,
-                update_menu,
                 _locale_subscription: Some(locale_subscription),
                 waiting: Waiting::default(),
             },
@@ -540,10 +465,6 @@ impl NativeEvents {
     pub(crate) fn install_menu_actions(&self, cx: &mut App) {
         let events = self.clone();
         cx.on_action(move |_: &About, _| events.send(NativeEvent::About));
-        let events = self.clone();
-        cx.on_action(move |_: &CheckUpdate, _| {
-            events.send(NativeEvent::Action(TrayAction::CheckUpdate))
-        });
         let events = self.clone();
         cx.on_action(move |_: &Settings, _| events.send(NativeEvent::Action(TrayAction::Settings)));
         let events = self.clone();
@@ -581,8 +502,6 @@ impl NativeEvents {
         cx.on_action(|_: &Copy, cx| replay(cx, "cmd-c"));
         cx.on_action(|_: &Paste, cx| replay(cx, "cmd-v"));
         cx.on_action(|_: &SelectAll, cx| replay(cx, "cmd-a"));
-        cx.on_action(|_: &ReportBug, cx| cx.open_url(FEEDBACK_URL));
-        cx.on_action(|_: &SuggestFeature, cx| cx.open_url(FEEDBACK_URL));
         cx.bind_keys(menu_bindings());
         cx.bind_keys(workspace_bindings(cx));
         #[cfg(not(target_os = "macos"))]
@@ -628,21 +547,11 @@ impl NativeEvents {
             incoming.push(event);
         }
         let (events, refused) = handles.waiting.take(incoming, ready);
-        for event in refused {
+        for _event in refused {
             tracing::warn!("Native event dropped while services start");
-            if let NativeEvent::DeepLink { id, .. } = event {
-                let _ = self.links.acknowledge(id);
-            }
         }
         for event in events {
-            let id = match &event {
-                NativeEvent::DeepLink { id, .. } => Some(*id),
-                _ => None,
-            };
             let _ = main.update(cx, |view, window, cx| view.native_event(event, window, cx));
-            if let Some(id) = id {
-                let _ = self.links.acknowledge(id);
-            }
         }
     }
 }
@@ -1042,7 +951,6 @@ mod tests {
         cx.update(|cx| events.install_menu_actions(cx));
         let window: gpui::AnyWindowHandle = cx.add_window(|_, _| TestView).into();
         let menus = app_menus(&MenuState {
-            update: (SharedString::new_static("Check for Updates…"), true),
             fullscreen: false,
             locale: crate::i18n::SOURCE_LOCALE,
         });

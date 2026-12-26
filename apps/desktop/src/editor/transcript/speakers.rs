@@ -973,24 +973,7 @@ impl TranscriptView {
     }
 }
 
-pub(super) fn track_assignment(scope: &'static str, word_count: usize, created_speaker: bool) {
-    crate::telemetry::track(
-        "participant_assigned",
-        &[
-            ("assignment_scope", serde_json::json!(scope)),
-            ("word_count", serde_json::json!(word_count)),
-        ],
-    );
-    if created_speaker {
-        crate::telemetry::track(
-            "contact_created",
-            &[
-                ("entry_point", serde_json::json!("speaker_assignment")),
-                ("has_email", serde_json::json!(false)),
-            ],
-        );
-    }
-}
+pub(super) fn track_assignment(_scope: &'static str, _word_count: usize, _created_speaker: bool) {}
 
 #[cfg(test)]
 mod tests {

@@ -125,7 +125,6 @@ fn the_sidebar_expands_beside_home_until_it_is_toggled_again() {
         resize(&app, width, height);
         let toggle = bounds(Role::Button, "Show sidebar");
         let list = bounds(Role::List, "Timeline");
-        let calendar = bounds(Role::Button, "Open calendar");
 
         app.hover(center(toggle));
         assert!(!shown(), "hovering the toggle does not open it");
@@ -135,7 +134,7 @@ fn the_sidebar_expands_beside_home_until_it_is_toggled_again() {
         let beside = bounds(Role::List, "Timeline");
         assert_eq!(bounds(Role::Button, "Hide sidebar"), toggle);
         assert_eq!(navigation.y1, f64::from(height), "it reaches the bottom");
-        for name in ["Open calendar", "Record", "Ask anything"] {
+        for name in ["Record", "Ask anything"] {
             let control = bounds(Role::Button, name);
             assert!(
                 control.x0 > navigation.x1 && control.x1 <= f64::from(room),
@@ -169,14 +168,13 @@ fn the_sidebar_expands_beside_home_until_it_is_toggled_again() {
 
         app.click(gpui::point(
             gpui::px((beside.x0 + 20.) as f32),
-            center(calendar).y,
+            center(toggle).y,
         ));
         app.key_press("escape");
         assert!(shown(), "using the page keeps it");
         app.click(center(toggle));
         assert!(!shown(), "clicking the toggle again closes it");
         assert_eq!(bounds(Role::List, "Timeline"), list);
-        assert_eq!(bounds(Role::Button, "Open calendar"), calendar);
     }
 }
 
@@ -338,7 +336,7 @@ fn a_sidebar_slide_cut_short_leaves_the_window_as_it_would_have_ended() {
             toggle_sidebar(&app);
         }
         slide(&app, 4);
-        app.open(Route::Calendar);
+        app.open(Route::Templates);
         assert_eq!(window_size(&app).0, 709.);
         app.open(Route::Home);
         app.settle();
@@ -558,7 +556,7 @@ fn settings_makes_room_for_its_page_and_returning_restores_the_window() {
 
     resize(&app, 500., 900.);
     settings(500.);
-    app.press(app.tree().find(Role::Button, "Calendar").id);
+    app.press(app.tree().find(Role::Button, "Notifications").id);
     assert_eq!(window_size(&app).0, 725., "it already has room");
     app.open(Route::Home);
     assert_eq!(window_size(&app).0, 500.);
@@ -567,13 +565,7 @@ fn settings_makes_room_for_its_page_and_returning_restores_the_window() {
 #[test]
 fn pages_with_a_list_make_room_for_their_content_and_returning_restores_the_window() {
     let app = Harness::start();
-    let pages = [
-        Route::Calendar,
-        Route::Templates,
-        Route::Automations,
-        Route::Folders,
-        Route::Contacts,
-    ];
+    let pages = [Route::Templates, Route::Folders];
     for page in &pages {
         for (before, during) in [(500., 709.), (709., 709.), (910., 910.)] {
             resize(&app, before, 606.);
@@ -595,7 +587,7 @@ fn pages_with_a_list_make_room_for_their_content_and_returning_restores_the_wind
     app.open(Route::Session(SessionId("s-sync".into())));
     assert_eq!(window_size(&app).0, 500., "a note has no list");
 
-    app.open(Route::Calendar);
+    app.open(Route::Folders);
     resize(&app, 800., 606.);
     app.open(Route::Templates);
     app.open(Route::Home);
@@ -616,7 +608,7 @@ fn docked_chat_leaves_room_for_a_page_with_a_list() {
     use desktop_gpui::chat::state::ChatEvent;
     let app = Harness::start();
     app.chat(|chat, window, cx| chat.event(ChatEvent::OpenRightPanel, window, cx));
-    for page in [Route::Calendar, Route::Templates] {
+    for page in [Route::Folders, Route::Templates] {
         app.open(page.clone());
         for (width, docked) in [(1280., true), (1029., true), (1028., false), (709., false)] {
             resize(&app, width, 606.);
@@ -1340,29 +1332,8 @@ fn sidebar_names_its_controls_and_lists_the_timeline() {
         "{}",
         timeline.outline()
     );
-    tree.find(Role::Heading, "Upcoming");
     timeline.find(Role::Heading, "Today");
     assert!(timeline.try_find(Role::Heading, "Past notes").is_none());
-    let upcoming = timeline.find(Role::List, "Upcoming");
-    let meetings = upcoming.items(Role::Button);
-    assert!(
-        meetings[0].label().starts_with("Platform sync, "),
-        "{}",
-        upcoming.outline()
-    );
-    assert!(
-        meetings
-            .iter()
-            .any(|meeting| meeting.label().starts_with("Partner check-in, ")),
-        "{}",
-        upcoming.outline()
-    );
-    assert!(
-        !meetings
-            .iter()
-            .any(|meeting| meeting.label().contains("Welcome to Anarlog")),
-        "a past note stays out of Upcoming"
-    );
 
     let row = rows
         .iter()
@@ -1683,36 +1654,27 @@ pub(crate) fn note_count(app: &Harness) -> i64 {
 fn scroll_to_top_shows_past_a_screen_of_notes_and_takes_the_keyboard_back_to_the_top() {
     let app = Harness::start();
     let tree = app.tree();
-    tree.find(Role::Heading, "Upcoming");
+    tree.find(Role::Heading, "Today");
     assert!(
         tree.try_find(Role::Button, "Scroll to top").is_none(),
         "{}",
         tree.outline()
     );
 
-    let calendar = tree
-        .find(Role::Button, "Open calendar")
-        .raw()
-        .bounds()
-        .unwrap();
     app.scroll(-100.);
-    app.tree().find(Role::Button, "Open calendar");
     app.scroll(-2000.);
     app.scroll(-2000.);
     let tree = app.tree();
-    assert!(tree.try_find(Role::Heading, "Upcoming").is_none());
+    assert!(tree.try_find(Role::Heading, "Today").is_none());
     let timeline = tree.find(Role::List, "Timeline").id;
-    assert!(tree.try_find(Role::Button, "Open calendar").is_none());
     let back = tree.find(Role::Button, "Scroll to top");
-    let bounds = back.raw().bounds().unwrap();
-    assert_eq!((bounds.x1, bounds.y0), (calendar.x1, calendar.y0));
     let button = back.id;
     app.focus(timeline);
     app.keys(&["tab"]);
     assert_eq!(app.tree().focus, button);
     app.key_press("enter");
     let tree = app.tree();
-    tree.find(Role::Heading, "Upcoming");
+    tree.find(Role::Heading, "Today");
     assert!(
         tree.try_find(Role::Button, "Scroll to top").is_none(),
         "{}",
@@ -1741,7 +1703,7 @@ fn enter_on_scroll_to_top_leaves_the_selected_note_closed() {
     assert_eq!(tree.focus, tree.find(Role::Button, "Scroll to top").id);
     app.key_press("enter");
     assert_eq!(current_route(&app), Route::Home);
-    app.tree().find(Role::Heading, "Upcoming");
+    app.tree().find(Role::Heading, "Today");
 }
 
 #[test]
@@ -1767,8 +1729,7 @@ fn clicking_scroll_to_top_does_not_open_the_note_under_it() {
     app.click(point);
     assert_eq!(current_route(&app), Route::Home);
     let tree = app.tree();
-    tree.find(Role::Heading, "Upcoming");
-    tree.find(Role::Button, "Open calendar");
+    tree.find(Role::Heading, "Today");
     assert!(tree.try_find(Role::Button, "Scroll to top").is_none());
 }
 
@@ -1790,43 +1751,6 @@ fn resizing_deep_in_home_keeps_scroll_to_top_in_the_header() {
         app.settle();
         app.tree().find(Role::Button, "Scroll to top");
     }
-}
-
-#[test]
-fn a_meeting_in_upcoming_opens_its_note_which_takes_its_place() {
-    let app = Harness::start();
-    let meeting = app
-        .tree()
-        .find(Role::List, "Upcoming")
-        .items(Role::Button)
-        .iter()
-        .find(|meeting| meeting.label().starts_with("Platform sync, "))
-        .unwrap()
-        .id;
-    app.press(meeting);
-    let tree = app.tree();
-    assert_eq!(
-        tree.root()
-            .items(Role::TextInput)
-            .first()
-            .and_then(|title| title.value()),
-        Some("Platform sync"),
-        "{}",
-        tree.outline()
-    );
-    app.press(tree.find(Role::Button, "Home").id);
-    let tree = app.tree();
-    let upcoming = tree.find(Role::List, "Upcoming");
-    let meetings = upcoming.items(Role::Button);
-    assert_eq!(
-        meetings
-            .iter()
-            .filter(|meeting| meeting.label().starts_with("Platform sync, "))
-            .count(),
-        1,
-        "{}",
-        upcoming.outline()
-    );
 }
 
 #[test]
@@ -1874,15 +1798,7 @@ fn a_click_on_the_pinned_heading_does_not_open_the_note_under_it() {
         gpui::px(timeline.y0 as f32 - 10.),
     );
     scroll_until(&app, center(timeline), |tree| {
-        note_at(tree, heading).is_some_and(|note| {
-            tree.try_find(Role::List, "Upcoming")
-                .is_none_or(|upcoming| {
-                    upcoming
-                        .items(Role::Button)
-                        .iter()
-                        .all(|meeting| meeting.label() != note)
-                })
-        })
+        note_at(tree, heading).is_some()
     });
     app.click(heading);
     assert_eq!(current_route(&app), Route::Home);
@@ -2018,21 +1934,12 @@ fn home_starts_in_the_title_row_only_clear_of_its_controls() {
     let app = Harness::start();
     let bounds = |role, label| app.tree().find(role, label).raw().bounds().unwrap();
     let toggle = bounds(Role::Button, "Show sidebar");
-    let calendar = bounds(Role::Button, "Open calendar");
     let timeline = bounds(Role::List, "Timeline");
-    assert_eq!(center(calendar).y, center(toggle).y);
-    assert!(calendar.x0 > (timeline.x0 + timeline.x1) / 2.);
-    let upcoming = bounds(Role::Heading, "Upcoming");
-    assert!(upcoming.y0 < toggle.y1, "{upcoming:?} beside {toggle:?}");
-    assert!(upcoming.x0 > toggle.x1, "{upcoming:?} clear of {toggle:?}");
+    let today = bounds(Role::Heading, "Today");
+    assert!(today.y0 >= toggle.y1, "{today:?} under {toggle:?}");
     let row = f32::from(
         app.app
             .update(|cx| desktop_gpui::zoom::title_bar_height(cx)),
-    );
-    let meetings = bounds(Role::List, "Upcoming");
-    assert!(
-        meetings.y0 >= f64::from(row),
-        "{meetings:?} under the {row}px row"
     );
     let record = bounds(Role::Button, "Record");
     assert!(
@@ -2042,24 +1949,15 @@ fn home_starts_in_the_title_row_only_clear_of_its_controls() {
 
     show_sidebar(&app);
     let navigation = bounds(Role::Navigation, "Workspace");
-    let upcoming = bounds(Role::Heading, "Upcoming");
+    let today = bounds(Role::Heading, "Today");
     assert!(
-        upcoming.x0 > navigation.x1 && upcoming.y0 < toggle.y1,
-        "{upcoming:?} stays in the title row beside {navigation:?}"
-    );
-    assert_eq!(
-        center(bounds(Role::Button, "Open calendar")).y,
-        center(toggle).y
+        today.x0 > navigation.x1,
+        "{today:?} stays clear of {navigation:?}"
     );
     app.press(app.tree().find(Role::Button, "Hide sidebar").id);
 
     resize(&app, 600., 600.);
     let toggle = bounds(Role::Button, "Show sidebar");
-    let upcoming = bounds(Role::Heading, "Upcoming");
-    assert!(upcoming.y0 < toggle.y1, "{upcoming:?} beside {toggle:?}");
-    let calendar = bounds(Role::Button, "Open calendar");
-    assert_eq!(center(calendar).y, center(toggle).y);
-    assert!(calendar.x0 > toggle.x1, "{calendar:?} clear of {toggle:?}");
     let notes = center(bounds(Role::List, "Timeline"));
     app.wheel(notes, -2000.);
     app.wheel(notes, -2000.);
@@ -2135,14 +2033,6 @@ fn only_a_drag_from_empty_macos_title_bar_space_moves_the_window() {
     );
 
     let middle = gpui::point(below.x, center(toggle).y);
-    let calendar = app
-        .tree()
-        .find(Role::Button, "Open calendar")
-        .raw()
-        .bounds()
-        .unwrap();
-    drag(center(calendar), below);
-    assert_eq!(window.borrow().moves, 0);
     drag(middle, below);
     assert_eq!(window.borrow().moves, 1);
     drag(empty, below);
@@ -2481,7 +2371,7 @@ fn the_navigation_keeps_folders_and_settings_and_the_other_pages_open_elsewhere(
     show_sidebar(&app);
     let tree = app.tree();
     let navigation = tree.find(Role::Navigation, "Workspace");
-    for name in ["Home", "Calendar", "Templates", "Contacts"] {
+    for name in ["Home", "Templates"] {
         assert!(
             navigation.try_find(Role::Button, name).is_none(),
             "{name}\n{}",
@@ -2491,12 +2381,6 @@ fn the_navigation_keeps_folders_and_settings_and_the_other_pages_open_elsewhere(
     app.press(tree.find(Role::Button, "Hide sidebar").id);
     assert!(app.tree().try_find(Role::Navigation, "Workspace").is_none());
 
-    let calendar = app
-        .tree()
-        .find(Role::Button, "Open calendar")
-        .raw()
-        .bounds()
-        .unwrap();
     let bar = app
         .tree()
         .find(Role::Button, "Ask anything")
@@ -2505,19 +2389,6 @@ fn the_navigation_keeps_folders_and_settings_and_the_other_pages_open_elsewhere(
         .expect("a laid-out Ask bar");
     app.click(gpui::point(gpui::px(bar.x0 as f32 + 40.), center(bar).y));
     app.tree().find(Role::Complementary, "Chat");
-    app.click(center(calendar));
-    assert_eq!(current_route(&app), Route::Home);
-    app.click(center(calendar));
-    assert_eq!(current_route(&app), Route::Calendar);
-    app.press(app.tree().find(Role::Button, "Go home").id);
-    assert_eq!(current_route(&app), Route::Home);
-    app.focus(app.tree().find(Role::List, "Timeline").id);
-    app.keys(&["tab"]);
-    let tree = app.tree();
-    assert_eq!(tree.focus, tree.find(Role::Button, "Open calendar").id);
-    app.key_press("enter");
-    assert_eq!(current_route(&app), Route::Calendar);
-    app.press(app.tree().find(Role::Button, "Go home").id);
     show_sidebar(&app);
 
     let folder = |app: &Harness, name: &str| {
@@ -2563,8 +2434,6 @@ fn the_navigation_keeps_folders_and_settings_and_the_other_pages_open_elsewhere(
 
     for (name, page) in [
         ("Folders", Route::Folders),
-        ("Calendar", Route::Calendar),
-        ("Contacts", Route::Contacts),
         ("Templates", Route::Templates),
     ] {
         app.open(Route::settings("app"));
@@ -3023,7 +2892,6 @@ fn chat_history_expands_in_place_and_escape_dismisses_only_the_menu() {
     let app = Harness::start();
     let group = store::create_group(&app.runtime, "g-roadmap".into(), "Roadmap".into()).unwrap();
     futures::executor::block_on(group.receive()).unwrap();
-    app.open(Route::Task("github_issue:acme/app#42".into()));
     for (mode, width) in [(ChatEvent::Open, 500.), (ChatEvent::OpenRightPanel, 910.)] {
         app.chat(|chat, window, cx| {
             window.resize(gpui::size(gpui::px(width), gpui::px(600.)));
@@ -3115,22 +2983,15 @@ fn settings_navigation_and_controls_are_named() {
     assert_eq!(
         rows.iter().map(|row| row.label()).collect::<Vec<_>>(),
         [
-            "Alex Rivera, Sign in to Anarlog",
-            "Plan and billing",
-            "Team, Requires Anarlog Pro",
             "General",
             "Notifications",
             "Shortcuts",
             "Meetings",
-            "Dictation, Requires Anarlog Pro",
+            "Dictation",
             "Voice",
             "Intelligence",
             "Privacy and data",
-            "Sync, Requires Anarlog Pro",
-            "Integrations",
             "Folders",
-            "Calendar",
-            "Contacts",
             "Templates",
         ],
         "{}",
@@ -3144,13 +3005,6 @@ fn settings_navigation_and_controls_are_named() {
     );
     tree.find(Role::TextInput, "Search settings");
     tree.find(Role::Heading, "General");
-    tree.find(Role::Button, "What's new");
-    assert!(
-        tree.root()
-            .items(Role::Button)
-            .iter()
-            .all(|button| button.label() != "Show release notes")
-    );
     let switches = tree.root().items(Role::Switch);
     assert!(!switches.is_empty(), "{}", tree.outline());
     for switch in &switches {
@@ -3251,87 +3105,7 @@ fn assert_named(tree: &crate::tree::Tree, place: &str) {
 }
 
 #[test]
-fn scheduled_recording_row_toggles_only_for_plans_that_include_it() {
-    use desktop_gpui::product::account::{self, Account, Claims, User};
-
-    let app = Harness::start();
-    let set_pro = |pro: bool| {
-        app.app.update(|cx| {
-            account::set(
-                Account {
-                    user: Some(User {
-                        id: "user-pro".into(),
-                        email: None,
-                        created_at: None,
-                    }),
-                    claims: Some(Claims {
-                        entitlements: if pro {
-                            vec!["hyprnote_pro".into()]
-                        } else {
-                            vec![]
-                        },
-                        ..Claims::default()
-                    }),
-                    ..Account::default()
-                },
-                cx,
-            )
-        });
-        app.settle();
-    };
-    let label = "Record scheduled meetings automatically";
-    let row = || {
-        let tree = app.tree();
-        let bounds = tree.find(Role::Group, label).raw().bounds().unwrap();
-        let toggled = tree.find(Role::Switch, label).toggled();
-        (
-            gpui::point(gpui::px(bounds.x0 as f32 - 8.), center(bounds).y),
-            toggled,
-        )
-    };
-    app.open(Route::Settings("meetings".into()));
-    set_pro(true);
-    let (_, saved) = row();
-
-    set_pro(false);
-    app.click(row().0);
-    app.settle();
-    set_pro(true);
-    assert_eq!(row().1, saved, "a free account can't toggle from the row");
-
-    app.click(row().0);
-    app.settle();
-    assert_ne!(row().1, saved, "a Pro row click flips its switch");
-}
-
-#[test]
-fn privacy_consent_rows_change_only_from_their_own_switch() {
-    let app = Harness::start();
-    app.open(Route::Settings("privacy".into()));
-    for label in ["Share usage data", "Share error reports"] {
-        let tree = app.tree();
-        let row = tree.find(Role::Group, label).raw().bounds().unwrap();
-        let switch = tree.find(Role::Switch, label);
-        let (saved, target) = (switch.toggled(), center(switch.raw().bounds().unwrap()));
-
-        app.click(gpui::point(gpui::px(row.x0 as f32 - 8.), center(row).y));
-        app.settle();
-        assert_eq!(
-            app.tree().find(Role::Switch, label).toggled(),
-            saved,
-            "{label} must not change from a row click"
-        );
-
-        app.click(target);
-        app.settle();
-        assert_ne!(app.tree().find(Role::Switch, label).toggled(), saved);
-    }
-}
-
-#[test]
 fn dictation_shortcut_capture_starts_only_from_its_own_button() {
-    use desktop_gpui::product::account::{self, Account, Claims, User};
-
     let app = Harness::start();
     let button = |prefix: &str| {
         app.tree()
@@ -3347,34 +3121,6 @@ fn dictation_shortcut_capture_starts_only_from_its_own_button() {
             .try_find(Role::Button, "Press shortcut…")
             .is_some()
     };
-    app.open(Route::Settings("shortcuts".into()));
-    app.focus(button("Dictation shortcut, "));
-    app.key_press("enter");
-    assert!(!capturing(), "a plan-gated button ignores Enter");
-    app.focus(button("Recording shortcut, "));
-    app.key_press("shift-tab");
-    assert!(
-        !focused().starts_with("Dictation shortcut, "),
-        "Tab skips a plan-gated button"
-    );
-
-    app.app.update(|cx| {
-        account::set(
-            Account {
-                user: Some(User {
-                    id: "user-pro".into(),
-                    email: None,
-                    created_at: None,
-                }),
-                claims: Some(Claims {
-                    entitlements: vec!["hyprnote_pro".into()],
-                    ..Claims::default()
-                }),
-                ..Account::default()
-            },
-            cx,
-        )
-    });
     app.app.update(|cx| {
         app.window
             .update(cx, |_, window, cx| {
@@ -3485,11 +3231,8 @@ fn every_page_names_its_controls() {
     for route in [
         Route::Session(SessionId("s-sync".into())),
         Route::Session(SessionId("s-critique".into())),
-        Route::Calendar,
         Route::Templates,
         Route::Folders,
-        Route::Automations,
-        Route::Contacts,
     ] {
         let place = format!("{route:?}");
         app.open(route);
@@ -3497,254 +3240,18 @@ fn every_page_names_its_controls() {
     }
     for page in [
         "app",
-        "profile",
-        "plan",
-        "account",
-        "billing",
-        "referrals",
-        "insights",
-        "team",
-        "sync",
         "appearance",
         "notifications",
         "shortcuts",
         "ai",
         "dictation",
         "meetings",
-        "imports",
-        "crm",
         "privacy",
         "permissions",
-        "developers",
     ] {
         app.open(Route::Settings(page.into()));
         assert_named(&app.tree(), page);
     }
-    app.open(Route::Settings("account".into()));
-    app.tree().find(Role::Button, "Your insights, Open");
-}
-
-#[test]
-fn onboarding_steps_have_headings_and_named_actions() {
-    use desktop_gpui::product::onboarding::{Access, OnDevice, OnboardingPreview, State, Step};
-
-    let app = Harness::start();
-    let preview = |step, state: State| {
-        app.app.update(|cx| {
-            cx.set_global(OnboardingPreview {
-                step: Some(step),
-                state,
-            })
-        });
-    };
-    let granted = State {
-        microphone: Access::Authorized,
-        system_audio: Access::Authorized,
-        accessibility: Access::Authorized,
-        enabled_calendars: 1,
-        skipped_login: true,
-        ..State::default()
-    };
-    if cfg!(target_os = "macos") {
-        preview(Step::Permissions, State::default());
-        app.open(Route::Onboarding);
-        let tree = app.tree();
-        tree.find(Role::Heading, "Start with permissions");
-        assert!(
-            !tree.root().items(Role::Button).is_empty(),
-            "{}",
-            tree.outline()
-        );
-        assert_named(&tree, "permissions");
-        tree.find(Role::Button, "Help Anarlog read meeting activity");
-        let skip = "Continue without Accessibility";
-        assert!(tree.try_find(Role::Button, skip).is_none());
-        preview(
-            Step::Permissions,
-            State {
-                microphone: Access::Authorized,
-                system_audio: Access::Authorized,
-                accessibility: Access::Denied,
-                ..State::default()
-            },
-        );
-        app.settle();
-        let denied = app.tree();
-        let pane = *desktop_gpui::platform::permissions::ACCESSIBILITY_PANE;
-        let retry = denied.find(Role::Button, &format!("Open {pane} in System Settings"));
-        assert!(retry.clickable() && !retry.disabled());
-        assert!(denied.try_find(Role::Button, skip).is_none());
-        assert!(denied.try_find(Role::Heading, "Create account").is_none());
-    } else {
-        preview(Step::Login, granted.clone());
-        app.open(Route::Onboarding);
-    }
-    for step in [Step::Login, Step::Calendar, Step::Imports, Step::Final] {
-        preview(step, granted.clone());
-        app.settle();
-        let tree = app.tree();
-        assert_named(&tree, &format!("{step:?}"));
-        assert!(!tree.root().items(Role::Heading).is_empty(), "{step:?}");
-    }
-    app.tree().find(Role::Button, "Open Anarlog");
-    preview(
-        Step::Final,
-        State {
-            enabled_calendars: 0,
-            ..granted.clone()
-        },
-    );
-    app.settle();
-    let done = app.tree();
-    for claim in ["Calendar connected", "Meeting history imported"] {
-        assert!(
-            done.try_find(Role::Heading, claim).is_none(),
-            "{}",
-            done.outline()
-        );
-    }
-    let skipped = done
-        .root()
-        .items(Role::Heading)
-        .into_iter()
-        .filter(|heading| heading.label() == "Skipped")
-        .count();
-    assert_eq!(skipped, 3, "{}", done.outline());
-    preview(
-        Step::Final,
-        State {
-            imported: Some("Meetings imported".into()),
-            ..granted.clone()
-        },
-    );
-    app.settle();
-    let done = app.tree();
-    done.find(Role::Heading, "Calendar connected");
-    done.find(Role::Heading, "Meeting history imported");
-    preview(
-        Step::Calendar,
-        State {
-            enabled_calendars: 0,
-            calendars: vec![desktop_gpui::workspace::calendar_sidebar::CalendarRow {
-                id: "work".into(),
-                name: "Work".into(),
-                enabled: false,
-                provider: "google".into(),
-                source: "ada@example.com".into(),
-                color: "".into(),
-                connection: "google-1".into(),
-            }],
-            google_connected: true,
-            ..granted
-        },
-    );
-    app.settle();
-    app.tree().find(Role::CheckBox, "Work");
-    preview(
-        Step::Login,
-        State {
-            on_device: Some(OnDevice::Offered),
-            ..State::default()
-        },
-    );
-    app.settle();
-    app.tree().find(Role::Button, "Use on-device AI");
-    preview(
-        Step::Calendar,
-        State {
-            on_device: Some(OnDevice::Chosen),
-            skipped_login: true,
-            ..State::default()
-        },
-    );
-    app.settle();
-    app.tree().find(Role::Heading, "Using on-device AI");
-}
-
-#[test]
-fn calendar_names_its_navigation_days_and_events() {
-    let app = Harness::start();
-    app.open(Route::Calendar);
-    let tree = app.tree();
-    for name in ["Previous", "Today", "Next"] {
-        tree.find(Role::Button, name);
-    }
-    assert!(!tree.root().items(Role::Heading).is_empty());
-    let days = tree
-        .root()
-        .items(Role::Group)
-        .into_iter()
-        .filter(|group| group.label().contains(", "))
-        .collect::<Vec<_>>();
-    assert!(days.len() >= 28, "{}", tree.outline());
-    assert!(days.iter().any(|day| day.label().starts_with("Today, ")));
-    let event = days
-        .iter()
-        .flat_map(|day| day.items(Role::Button))
-        .next()
-        .expect("a seeded event");
-    let label = event.label().to_owned();
-    app.press(event.id);
-    let tree = app.tree();
-    let chip = tree.find(Role::Button, &label);
-    assert_eq!(chip.expanded(), Some(true));
-    assert!(
-        !tree.root().items(Role::Dialog).is_empty(),
-        "{}",
-        tree.outline()
-    );
-}
-
-#[test]
-fn contacts_list_people_and_open_a_named_profile() {
-    let app = Harness::start();
-    app.open(Route::Contacts);
-    let tree = app.tree();
-    tree.find(Role::TextInput, "Search contacts");
-    for name in ["Go home", "Add contact"] {
-        tree.find(Role::Button, name);
-    }
-    let rows = tree
-        .root()
-        .items(Role::Button)
-        .into_iter()
-        .filter(|row| row.selected().is_some())
-        .collect::<Vec<_>>();
-    assert!(!rows.is_empty(), "{}", tree.outline());
-    let pin_actions: Vec<_> = tree
-        .root()
-        .items(Role::Button)
-        .into_iter()
-        .filter(|button| button.label() == "Pin contact")
-        .collect();
-    assert!(!pin_actions.is_empty(), "{}", tree.outline());
-    let unpin_before = tree
-        .root()
-        .items(Role::Button)
-        .into_iter()
-        .filter(|button| button.label() == "Unpin contact")
-        .count();
-    app.press(pin_actions[0].id);
-    let after_pin = app.tree();
-    let unpin_after = after_pin
-        .root()
-        .items(Role::Button)
-        .into_iter()
-        .filter(|button| button.label() == "Unpin contact")
-        .count();
-    assert_eq!(unpin_after, unpin_before + 1, "{}", after_pin.outline());
-
-    let first = rows[0].id;
-    app.press(first);
-    let tree = app.tree();
-    let selected = tree
-        .root()
-        .items(Role::Button)
-        .into_iter()
-        .filter(|row| row.selected() == Some(true))
-        .count();
-    assert_eq!(selected, 1, "{}", tree.outline());
-    assert_named(&tree, "contact");
 }
 
 #[test]
@@ -4415,12 +3922,8 @@ fn localized_root_sets_accesskit_language_and_rtl_direction() {
 }
 
 #[test]
-fn a11y_disabled_language_and_onboarding_localized_root() {
-    use desktop_gpui::{
-        i18n,
-        product::onboarding::{Access, OnboardingPreview, State, Step},
-        ui::a11y::Accessible,
-    };
+fn a11y_disabled_language() {
+    use desktop_gpui::{i18n, ui::a11y::Accessible};
     use gpui::{
         AppContext as _, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement as _,
         Render, Styled as _, Window, WindowBounds, WindowOptions, accesskit, div, point, px, size,
@@ -4494,144 +3997,6 @@ fn a11y_disabled_language_and_onboarding_localized_root() {
         ar_button.raw().text_direction(),
         Some(accesskit::TextDirection::RightToLeft)
     );
-
-    let harness = Harness::start();
-    pin_language(&harness, "ko");
-    harness.app.update(|cx| {
-        cx.set_global(OnboardingPreview {
-            step: Some(Step::Final),
-            state: State {
-                microphone: Access::Authorized,
-                system_audio: Access::Authorized,
-                accessibility: Access::Authorized,
-                enabled_calendars: 1,
-                skipped_login: true,
-                ..State::default()
-            },
-        })
-    });
-    harness.open(Route::Onboarding);
-    let tree = harness.tree();
-    assert!(
-        tree.root()
-            .items(Role::GenericContainer)
-            .iter()
-            .any(|node| node.raw().language() == Some("ko")),
-        "{}",
-        tree.outline()
-    );
-    assert_eq!(
-        tree.find(Role::Button, "Anarlog 열기").effective_language(),
-        Some("ko")
-    );
-    assert_eq!(
-        tree.find(Role::Heading, "Ready to go").effective_language(),
-        Some("en")
-    );
-}
-
-fn developers_view_tree(
-    locale: &str,
-    account: desktop_gpui::product::account::Account,
-) -> (gpui::ApplicationHandle, crate::tree::Tree) {
-    use desktop_gpui::{i18n, product::local::developers_view::DevelopersView, ui::theme::UiFonts};
-    use gpui::{AppContext as _, Bounds, WindowBounds, WindowOptions, point, px, size};
-
-    let platform = crate::platform::A11yPlatform::new();
-    platform.dispatcher.allow_parking();
-    let app = gpui::Application::with_platform(platform.clone())
-        .with_assets(desktop_gpui::workspace::assets::Assets)
-        .run_embedded(|_| {});
-    app.update(|cx| {
-        UiFonts::init(cx);
-        cx.set_global(i18n::LocaleState::new(locale));
-        cx.set_global(account);
-    });
-    let window = app.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(0.), px(0.)),
-                    size(px(800.), px(600.)),
-                ))),
-                focus: false,
-                show: false,
-                ..Default::default()
-            },
-            |_, cx| {
-                let view = cx.new(DevelopersView::new);
-                cx.new(|cx| i18n::LocalizedRoot::new(view, cx))
-            },
-        )
-        .unwrap()
-    });
-    let handle: gpui::AnyWindowHandle = window.into();
-    for _ in 0..2 {
-        app.update(|cx| {
-            cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
-                .unwrap()
-        });
-        platform.dispatcher.run_until_parked();
-    }
-    let tree = {
-        let state = platform.window(handle);
-        let state = state.borrow();
-        crate::tree::Tree::new(state.tree.as_ref().expect("an accessibility tree update"))
-    };
-    (app, tree)
-}
-
-#[test]
-fn disabled_cloud_api_switch_preserves_disabled_state_and_language() {
-    use desktop_gpui::{
-        i18n,
-        product::account::{Account, Claims, User},
-    };
-    use gpui::accesskit;
-
-    let (app, tree) = developers_view_tree(
-        "ko",
-        Account {
-            user: Some(User {
-                id: "user-pro".into(),
-                email: Some("pro@example.com".into()),
-                created_at: None,
-            }),
-            claims: Some(Claims {
-                entitlements: vec!["hyprnote_pro".into()],
-                ..Claims::default()
-            }),
-            ..Account::default()
-        },
-    );
-
-    let expected = app.update(|cx| i18n::t_resolved("Enable Cloud API & Connectors", cx));
-    let switch = tree.find(Role::Switch, expected.text);
-    assert!(
-        switch.raw().is_disabled(),
-        "pending Cloud API switch must preserve AccessKit disabled state:\n{}",
-        tree.outline()
-    );
-    assert_eq!(switch.raw().language(), Some(expected.locale));
-    assert_eq!(switch.effective_language(), Some(expected.locale));
-    assert_eq!(
-        switch.raw().text_direction(),
-        Some(accesskit::TextDirection::LeftToRight)
-    );
-}
-
-#[test]
-fn signed_out_cloud_api_offers_sign_in_instead_of_loading_forever() {
-    let (_app, tree) =
-        developers_view_tree("en", desktop_gpui::product::account::Account::default());
-
-    let sign_in = tree.try_find(Role::Button, "Sign in").unwrap_or_else(|| {
-        panic!(
-            "signed-out Cloud API must offer Sign in, not a spinner:\n{}",
-            tree.outline()
-        )
-    });
-    assert!(!sign_in.raw().is_disabled());
 }
 
 #[test]
@@ -5099,58 +4464,3 @@ fn linux_drops_the_app_menus_but_keeps_their_shortcuts_and_help_links() {
     assert_eq!(quits.get(), 1);
 }
 
-#[test]
-fn upcoming_shows_personal_events_again_as_soon_as_the_meetings_filter_is_turned_off() {
-    let app = Harness::start();
-    futures::executor::block_on(
-        app.runtime
-            .submit(|services| async move {
-                services
-                    .executor
-                    .execute(
-                        r#"INSERT INTO events (id, calendar_id, title, started_at, ended_at, provider, participants_json)
-                         VALUES ('evt-flight', 'cal-work', 'Flight to Osaka',
-                            strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+1 day'),
-                            strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+1 day', '+2 hours'), 'apple', NULL),
-                         ('evt-vendor', 'cal-work', 'Vendor call',
-                            strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+1 day', '+3 hours'),
-                            strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+1 day', '+4 hours'), 'apple',
-                            '[{"name":"Sam Lee","email":"sam@vendor.example"}]')"#
-                            .into(),
-                        vec![],
-                    )
-                    .await
-                    .map_err(|error| desktop_runtime::ServiceError::Failed(error.to_string().into()))
-            })
-            .unwrap()
-            .receive(),
-    )
-    .unwrap();
-    let upcoming = |tree: &crate::tree::Tree| {
-        tree.try_find(Role::List, "Upcoming").map(|list| {
-            list.items(Role::Button)
-                .iter()
-                .map(|item| item.label().to_owned())
-                .collect::<Vec<_>>()
-        })
-    };
-    let shown =
-        |labels: &[String], title: &str| labels.iter().any(|label| label.starts_with(title));
-    let labels = app.until("Upcoming meetings", |tree| {
-        upcoming(tree).filter(|labels| shown(labels, "Vendor call, "))
-    });
-    assert!(!shown(&labels, "Flight to Osaka, "), "{labels:?}");
-
-    app.open(Route::Settings("meetings".into()));
-    app.press(
-        app.tree()
-            .find(Role::Switch, "Show only meetings in Upcoming")
-            .id,
-    );
-    app.press(app.tree().find(Role::Button, "Go home").id);
-    app.until("the personal event back in Upcoming", |tree| {
-        upcoming(tree).filter(|labels| {
-            shown(labels, "Flight to Osaka, ") && shown(labels, "Partner check-in, ")
-        })
-    });
-}

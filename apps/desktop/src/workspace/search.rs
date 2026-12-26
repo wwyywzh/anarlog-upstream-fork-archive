@@ -28,34 +28,26 @@ pub struct Note {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     Folder,
-    Person,
-    Organization,
 }
 
 impl Kind {
-    const ALL: [Self; 3] = [Self::Folder, Self::Person, Self::Organization];
+    const ALL: [Self; 1] = [Self::Folder];
 
     fn heading(self) -> &'static str {
         match self {
             Self::Folder => "Folders",
-            Self::Person => "People",
-            Self::Organization => "Organizations",
         }
     }
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Folder => "folder",
-            Self::Person => "human",
-            Self::Organization => "organization",
         }
     }
 
     pub fn icon(self) -> &'static str {
         match self {
             Self::Folder => "workspace/Folder01Icon.svg",
-            Self::Person => "product/UserIcon.svg",
-            Self::Organization => "contacts/Building03Icon.svg",
         }
     }
 }
@@ -189,7 +181,6 @@ impl Row {
             Self::Note { note, recent } => match &note.route {
                 Route::Session(id) if *recent => format!("recent-{}", id.0),
                 Route::Session(id) => format!("session-{}", id.0),
-                Route::SharedSession(id) => format!("shared_session-{id}"),
                 _ => return None,
             },
             Self::Entity(entity) => format!("{}-{}", entity.kind.key(), entity.id),
@@ -205,8 +196,6 @@ impl Row {
                 let id = entity.id.clone();
                 let route = match entity.kind {
                     Kind::Folder => Route::Folder(id),
-                    Kind::Person => Route::Human(id),
-                    Kind::Organization => Route::Organization(id),
                 };
                 Some((route, false))
             }
@@ -223,11 +212,7 @@ fn page_route(page: Page) -> Route {
     match page.id {
         "settings" => Route::Settings("app".into()),
         "folders" => Route::Folders,
-        "calendar" => Route::Calendar,
-        "contacts" => Route::Contacts,
         "templates" => Route::Templates,
-        "automations" => Route::Automations,
-        "changelog" => Route::Changelog,
         id => Route::Settings(id.into()),
     }
 }
@@ -422,11 +407,6 @@ mod tests {
     fn library() -> Vec<Note> {
         vec![
             note("a", "Weekly product sync"),
-            Note {
-                route: Route::SharedSession("share".into()),
-                title: "Shared roadmap".into(),
-                participants: "".into(),
-            },
             note("b", "Customer call"),
             note("c", "Hiring debrief"),
         ]
@@ -461,15 +441,11 @@ mod tests {
                 "gap",
                 "--Go to",
                 "page:folders",
-                "page:calendar",
-                "page:contacts",
                 "page:templates",
-                "page:automations",
                 "page:settings",
                 "gap",
                 "--All Notes",
                 "Weekly product sync",
-                "Shared roadmap",
                 "Customer call",
             ]
         );
@@ -480,7 +456,7 @@ mod tests {
             "pages open a new tab"
         );
         assert_eq!(
-            rows[12].destination(),
+            rows[9].destination(),
             Some((Route::Session(SessionId("a".into())), false))
         );
     }
@@ -489,12 +465,7 @@ mod tests {
     fn merged_settings_pages_are_found_by_their_former_labels() {
         for (query, page) in [
             ("appearance", "app"),
-            ("Billing", "plan"),
-            ("account and billing", "profile"),
-            ("account and billing", "plan"),
             ("permissions", "privacy"),
-            ("notes and sync", "sync"),
-            ("developers", "developers"),
             ("transcription", "transcription"),
             ("voice", "transcription"),
             ("dictionary", "transcription"),
@@ -516,31 +487,21 @@ mod tests {
         let recent = [SessionId("a".into())];
         assert_eq!(
             outline(&rows(&library(), &recent, "SYNC")),
-            [
-                "Go to",
-                "page:sync",
-                "gap",
-                "--Recent",
-                "Weekly product sync"
-            ]
+            ["Recent", "Weekly product sync"]
         );
         assert_eq!(
             outline(&rows(&library(), &recent, " sync ")),
-            ["Go to", "page:sync"]
+            ["Recent", "Weekly product sync"]
         );
         assert_eq!(
-            outline(&rows(&library(), &recent, "roadmap")),
-            ["All Notes", "Shared roadmap"]
+            outline(&rows(&library(), &[], "customer")),
+            ["All Notes", "Customer call"]
         );
         let settings = rows(&library(), &[], "settings");
-        assert_eq!(settings.iter().filter(|row| row.selectable()).count(), 19);
+        assert_eq!(settings.iter().filter(|row| row.selectable()).count(), 8);
         assert_eq!(
             settings[1].destination(),
             Some((Route::Settings("app".into()), true))
-        );
-        assert_eq!(
-            rows(&library(), &[], "release notes")[1].destination(),
-            Some((Route::Changelog, true))
         );
         assert!(rows(&library(), &recent, "nothing like this").is_empty());
     }
@@ -588,191 +549,24 @@ mod tests {
         }
     }
 
-    fn person(id: &str, name: &str, email: &str) -> Entity {
-        if name.is_empty() {
-            entity(Kind::Person, id, email, "")
-        } else {
-            entity(Kind::Person, id, name, email)
-        }
-    }
-
     #[test]
-    fn people_found_by_a_word_prefix_are_listed_between_recent_and_all_notes() {
-        let people = [
-            person("dana", "Dana Whitfield", "dana.w@example.com"),
-            person("priya", "Priya Raman-Lowe", ""),
-            person("mail", "", "danak@example.org"),
-        ];
-        let notes = [
-            Note {
-                participants: participant_words("Dana Whitfield"),
-                ..note("a", "Weekly product sync")
-            },
-            note("b", "Customer call"),
-            Note {
-                participants: participant_words("Dana Whitfield"),
-                ..note("c", "Hiring debrief")
-            },
-        ];
-        let recent = [SessionId("c".into())];
-        let rows = |query: &str| {
-            rows_for_locale(&notes, &people, &recent, query, crate::i18n::SOURCE_LOCALE)
-        };
-        assert_eq!(
-            outline(&rows("dana")),
-            [
-                "Recent",
-                "Hiring debrief",
-                "gap",
-                "--People",
-                "person:dana",
-                "person:mail",
-                "gap",
-                "--All Notes",
-                "Weekly product sync",
-            ]
-        );
-        let lowe = rows("lowe");
-        assert_eq!(outline(&lowe), ["People", "person:priya"]);
-        assert_eq!(lowe[1].key().unwrap(), "human-priya");
-        assert_eq!(
-            lowe[1].destination(),
-            Some((Route::Human("priya".into()), false)),
-            "people replace the current tab, like notes"
-        );
-        for query in ["", "ana", "example", "dana priya"] {
-            assert!(
-                !rows(query).iter().any(|row| matches!(row, Row::Entity(_))),
-                "{query:?}"
-            );
-        }
-        let many = (0..7)
-            .map(|index| person(&format!("sam{index}"), &format!("Sam Ortiz {index}"), ""))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            outline(&rows_for_locale(
-                &[],
-                &many,
-                &[],
-                "sam",
-                crate::i18n::SOURCE_LOCALE
-            )),
-            [
-                "People",
-                "person:sam0",
-                "person:sam1",
-                "person:sam2",
-                "person:sam3",
-                "person:sam4"
-            ]
-        );
-        assert_ne!(
-            person("a", "Sam Ortiz", "sam@example.com").spoken_label(),
-            person("b", "Sam Ortiz", "sam.ortiz@example.org").spoken_label(),
-            "a screen reader tells same-named people apart"
-        );
-        assert_eq!(
-            outline(&rows_for_locale(
-                &[],
-                &[person("kim", "김민수", "")],
-                &[],
-                "민수",
-                crate::i18n::SOURCE_LOCALE
-            )),
-            ["People", "person:kim"],
-            "people share the participants' Hangul matching"
-        );
-    }
-
-    #[test]
-    fn hangul_queries_match_inside_a_participant_name_while_latin_stays_prefix_only() {
-        let notes = [
-            Note {
-                participants: participant_words("김민수 minsu@example.com"),
-                ..note("kim", "Weekly product sync")
-            },
-            Note {
-                participants: participant_words("정왕범 wb@회사.한국"),
-                ..note("jung", "Customer call")
-            },
-            Note {
-                participants: participant_words("Dana Whitfield"),
-                ..note("dana", "Hiring debrief")
-            },
-            Note {
-                participants: participant_words(
-                    "\u{1112}\u{1161}\u{11ab}\u{110c}\u{1175}\u{110b}\u{116e}",
-                ),
-                ..note("han", "Design review")
-            },
-        ];
-        let titles = |query: &str| {
-            rows(&notes, &[], query)
-                .iter()
-                .filter_map(|row| match row {
-                    Row::Note { note, .. } => Some(note.title.to_string()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        for query in [
-            "민수",
-            "김민",
-            "미",
-            "민",
-            "민ㅅ",
-            "\u{1106}\u{1175}\u{11ab}",
-        ] {
-            assert_eq!(titles(query), ["Weekly product sync"], "{query}");
-        }
-        for query in ["왕", "오", "와", "wb@회", "wb@회사.한국"] {
-            assert_eq!(titles(query), ["Customer call"], "{query}");
-        }
-        assert_eq!(titles("지우"), ["Design review"]);
-        for query in ["수민", "ana", "itfield", "회사", "한국"] {
-            assert!(titles(query).is_empty(), "{query}");
-        }
-    }
-
-    #[test]
-    fn folders_and_organizations_found_by_a_word_start_get_sections_that_open_their_pages() {
+    fn folders_found_by_a_word_start_get_sections_that_open_their_pages() {
         let entities = [
             entity(Kind::Folder, "f-acme", "Acme", "Clients"),
             entity(Kind::Folder, "f-plans", "기획", "Projects"),
-            person("p-acme", "Acme Bot", "bot@example.com"),
-            entity(Kind::Organization, "o-acme", "Acme Corp", ""),
-            entity(Kind::Organization, "o-kr", "한빛상사", ""),
         ];
         let rows =
             |query: &str| rows_for_locale(&[], &entities, &[], query, crate::i18n::SOURCE_LOCALE);
         let acme = rows("acme");
-        assert_eq!(
-            outline(&acme),
-            [
-                "Folders",
-                "folder:f-acme",
-                "gap",
-                "--People",
-                "person:p-acme",
-                "gap",
-                "--Organizations",
-                "organization:o-acme",
-            ]
-        );
+        assert_eq!(outline(&acme), ["Folders", "folder:f-acme"]);
         assert_eq!(acme[1].key().unwrap(), "folder-f-acme");
         assert_eq!(
             acme[1].destination(),
             Some((Route::Folder("f-acme".into()), false))
         );
-        assert_eq!(acme[7].key().unwrap(), "organization-o-acme");
-        assert_eq!(
-            acme[7].destination(),
-            Some((Route::Organization("o-acme".into()), false))
-        );
         assert_eq!(outline(&rows("clients")), ["Folders", "folder:f-acme"]);
         assert_eq!(outline(&rows("획")), ["Folders", "folder:f-plans"]);
-        assert_eq!(outline(&rows("빛")), ["Organizations", "organization:o-kr"]);
-        for query in ["", "cme", "corp acme bot"] {
+        for query in ["", "cme"] {
             assert!(
                 !rows(query).iter().any(|row| matches!(row, Row::Entity(_))),
                 "{query:?}"
@@ -815,13 +609,13 @@ mod tests {
         assert_eq!(first, Some(1));
         assert_eq!(step(&rows, first, Move::Previous), first);
         assert_eq!(step(&rows, first, Move::Next), Some(4));
-        assert_eq!(step(&rows, Some(4), Move::NextGroup), Some(12));
-        assert_eq!(step(&rows, Some(12), Move::PreviousGroup), Some(4));
+        assert_eq!(step(&rows, Some(4), Move::NextGroup), Some(9));
+        assert_eq!(step(&rows, Some(9), Move::PreviousGroup), Some(4));
         assert_eq!(step(&rows, Some(4), Move::PreviousGroup), Some(1));
-        assert_eq!(step(&rows, Some(14), Move::NextGroup), Some(14));
-        assert_eq!(step(&rows, Some(4), Move::Last), Some(14));
-        assert_eq!(step(&rows, Some(14), Move::Next), Some(14));
-        assert_eq!(step(&rows, Some(14), Move::First), Some(1));
+        assert_eq!(step(&rows, Some(10), Move::NextGroup), Some(10));
+        assert_eq!(step(&rows, Some(4), Move::Last), Some(10));
+        assert_eq!(step(&rows, Some(10), Move::Next), Some(10));
+        assert_eq!(step(&rows, Some(10), Move::First), Some(1));
     }
 
     #[test]

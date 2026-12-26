@@ -83,7 +83,7 @@ pub fn saved_language(database: &Path) -> String {
     if !database.is_file() {
         return String::new();
     }
-    crate::telemetry::read_stored_settings(
+    read_stored_settings(
         database,
         &[
             "ai_language",
@@ -95,6 +95,65 @@ pub fn saved_language(database: &Path) -> String {
     .and_then(|rows| crate::product::settings::decode(&rows).ok())
     .and_then(|settings| Some(settings.get("ai_language")?.value.as_str()?.to_owned()))
     .unwrap_or_default()
+}
+
+fn read_stored_settings(
+    database: &Path,
+    ids: &[&str],
+    lock_wait: Duration,
+) -> Option<Vec<serde_json::Value>> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
+    runtime.block_on(async move {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(database)
+            .read_only(true)
+            .busy_timeout(lock_wait);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .ok()?;
+        let rows = stored_settings_rows(&pool, ids).await;
+        pool.close().await;
+        rows
+    })
+}
+
+async fn stored_settings_rows(
+    pool: &sqlx::SqlitePool,
+    ids: &[&str],
+) -> Option<Vec<serde_json::Value>> {
+    let table_exists: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()?;
+    if table_exists.is_none() {
+        return Some(Vec::new());
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, value_json FROM app_settings WHERE id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(serde_json::json!(ids).to_string())
+    .fetch_all(pool)
+    .await
+    .ok()?;
+    Some(
+        rows.into_iter()
+            .map(|(id, value_json)| {
+                serde_json::json!({
+                    "id": id,
+                    "value_json": value_json,
+                    "oversized": 0,
+                    "source_rank": 0,
+                })
+            })
+            .collect(),
+    )
 }
 
 pub fn install(runtime: &RuntimeHandle, cx: &mut App) {
@@ -533,14 +592,7 @@ pub fn gate(window: &mut Window, cx: &mut App) -> Option<Div> {
                                             quit_focus.focus(window, cx);
                                             cx.stop_propagation();
                                         })
-                                        .on_click(|_, _, cx| {
-                                            std::thread::spawn(|| {
-                                                crate::telemetry::close_sentry(Duration::from_secs(
-                                                    2,
-                                                ))
-                                            });
-                                            cx.quit()
-                                        })
+                                        .on_click(|_, _, cx| cx.quit())
                                         .child(quit.text)
                                 }),
                         )

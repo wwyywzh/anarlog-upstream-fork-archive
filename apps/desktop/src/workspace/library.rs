@@ -48,7 +48,6 @@ pub struct LibraryView {
     title_row: Option<(Pixels, Pixels)>,
     banner: Option<gpui::AnyElement>,
     top_focus: FocusHandle,
-    calendar_focus: FocusHandle,
     scrolling_to_top: Option<(std::time::Instant, Pixels)>,
     menu: Option<NoteMenu>,
     menu_index: usize,
@@ -67,18 +66,11 @@ struct NoteMenu {
     position: gpui::Point<gpui::Pixels>,
     ids: Arc<[SessionId]>,
     bulk: bool,
-    event: Option<(Arc<str>, Arc<str>)>,
     lock: Option<&'static str>,
 }
 
 impl NoteMenu {
     fn labels(&self, cx: &gpui::App) -> Vec<String> {
-        if let Some((_, series)) = &self.event {
-            return super::timeline::event_menu_labels_for(
-                !series.is_empty(),
-                crate::i18n::current_locale(cx),
-            );
-        }
         if self.bulk {
             let count = self.ids.len().to_string();
             vec![crate::i18n::tf(
@@ -116,9 +108,6 @@ pub enum OpenNote {
         folder: Arc<str>,
         create: bool,
     },
-    Event(Arc<str>),
-    Ignore(anlg_db_app::IgnoredCalendarItemKind, Arc<str>),
-    Calendar,
     StopListening(SessionId),
 }
 impl EventEmitter<OpenNote> for LibraryView {}
@@ -235,7 +224,6 @@ impl LibraryView {
             title_row: None,
             banner: None,
             top_focus: cx.focus_handle().tab_stop(true),
-            calendar_focus: cx.focus_handle().tab_stop(true),
             scrolling_to_top: None,
             menu: None,
             menu_index: 0,
@@ -484,14 +472,7 @@ impl LibraryView {
         let Some(menu) = self.menu.take() else {
             return;
         };
-        if let Some((tracking, series)) = menu.event {
-            use anlg_db_app::IgnoredCalendarItemKind;
-            match index {
-                0 => cx.emit(OpenNote::Ignore(IgnoredCalendarItemKind::Events, tracking)),
-                1 => cx.emit(OpenNote::Ignore(IgnoredCalendarItemKind::Series, series)),
-                _ => {}
-            }
-        } else if !menu.ids.is_empty() {
+        if !menu.ids.is_empty() {
             match (menu.bulk, index) {
                 (false, 0) => cx.emit(OpenNote::Window(menu.ids[0].clone())),
                 (false, 1) => cx.emit(OpenNote::Reveal(menu.ids[0].clone())),
@@ -771,7 +752,7 @@ impl LibraryView {
                 (
                     gpui::SharedString::from(session.id.0.clone()),
                     session.title.clone(),
-                    super::calendar::parse_color(&session.event_color),
+                    None::<Hsla>,
                     session.event_all_day,
                     Some(session.id.clone()),
                 )
@@ -781,7 +762,7 @@ impl LibraryView {
                 (
                     gpui::SharedString::from(format!("event-{}", event.id)),
                     event.title.clone(),
-                    super::calendar::parse_color(&event.color),
+                    None::<Hsla>,
                     event.all_day,
                     None,
                 )
@@ -959,12 +940,6 @@ impl LibraryView {
             Source::Session(index) => Some(self.page.items[index].id.clone()),
             Source::Event(_) => None,
         };
-        let event_ids = match source {
-            Source::Event(index) => Some(&self.events.events[index])
-                .filter(|event| !event.tracking.is_empty())
-                .map(|event| (event.tracking.clone(), event.series.clone())),
-            Source::Session(_) => None,
-        };
         view.when_some(session.clone(), |view, session| {
             view.on_mouse_down(
                 gpui::MouseButton::Right,
@@ -980,7 +955,6 @@ impl LibraryView {
                             vec![session.clone()].into()
                         },
                         bulk,
-                        event: None,
                         lock: super::note_lock::menu_row(&session, cx)
                             .filter(|_| !bulk)
                             .map(|(_, label, _)| label),
@@ -996,34 +970,12 @@ impl LibraryView {
                 |drag, _, _, cx| cx.new(|_| drag.clone()),
             )
         })
-        .when_some(event_ids, |view, event_ids| {
-            view.on_mouse_down(
-                gpui::MouseButton::Right,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                    this.focus.focus(window, cx);
-                    let menu = NoteMenu {
-                        position: event.position,
-                        ids: Arc::from([]),
-                        bulk: false,
-                        event: Some(event_ids.clone()),
-                        lock: None,
-                    };
-                    this.open_menu(menu, window, cx);
-                    cx.stop_propagation();
-                }),
-            )
-        })
         .on_click(
             cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                 this.focus.focus(window, cx);
                 let id = match source {
                     Source::Session(index) => this.page.items[index].id.clone(),
-                    Source::Event(index) => {
-                        if event.click_count() == 1 {
-                            cx.emit(OpenNote::Event(this.events.events[index].id.clone()));
-                        }
-                        return;
-                    }
+                    Source::Event(_) => return,
                 };
                 let modifiers = event.modifiers();
                 let visible = this.visible_sessions();
@@ -1435,50 +1387,29 @@ impl LibraryView {
     fn title_band(&self, colors: Theme, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let height = self.header_height();
         let scroll_top = self.shows_scroll_top();
-        let (id, variant, text, icon, focus, hidden) = if scroll_top {
-            (
-                "timeline-scroll-top",
-                ButtonVariant::Outline,
-                "Scroll to top",
-                "workspace/ArrowUp02Icon.svg",
-                &self.top_focus,
-                &self.calendar_focus,
-            )
-        } else {
-            (
-                "open-calendar",
-                ButtonVariant::Raised,
-                "Open calendar",
-                "workspace/Calendar03Icon.svg",
-                &self.calendar_focus,
-                &self.top_focus,
-            )
-        };
-        if hidden.is_focused(window) {
+        if !scroll_top && self.top_focus.is_focused(window) {
             self.focus.focus(window, cx);
         }
-        let label = crate::i18n::t_resolved(text, cx);
-        let button = Button::new(id, variant, &colors)
-            .max_w_full()
-            .a11y_button(label.text)
-            .child(div().min_w_0().truncate().child(label.text))
-            .a11y_language(label.locale)
-            .track_focus(focus)
-            .focus_visible(|style| style.border_color(colors.ring))
-            .block_mouse_except_scroll()
-            .child(
-                svg()
-                    .path(icon)
-                    .size(px(14.))
-                    .text_color(colors.muted_foreground),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if scroll_top {
+        let button = scroll_top.then(|| {
+            let label = crate::i18n::t_resolved("Scroll to top", cx);
+            Button::new("timeline-scroll-top", ButtonVariant::Outline, &colors)
+                .max_w_full()
+                .a11y_button(label.text)
+                .child(div().min_w_0().truncate().child(label.text))
+                .a11y_language(label.locale)
+                .track_focus(&self.top_focus)
+                .focus_visible(|style| style.border_color(colors.ring))
+                .block_mouse_except_scroll()
+                .child(
+                    svg()
+                        .path("workspace/ArrowUp02Icon.svg")
+                        .size(px(14.))
+                        .text_color(colors.muted_foreground),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.scroll_to_top(window, cx);
-                } else {
-                    cx.emit(OpenNote::Calendar);
-                }
-            }));
+                }))
+        });
         div()
             .debug_selector(|| "home-header".into())
             .relative()
@@ -1493,7 +1424,7 @@ impl LibraryView {
                     .child(crate::platform::windows::title_area().absolute().inset_0())
             })
             .child(div().flex_1().min_w_0().children(self.title_label(colors)))
-            .child(button)
+            .children(button)
     }
 
     fn tab_to_header(
@@ -1509,14 +1440,11 @@ impl LibraryView {
             || modifiers.platform
             || modifiers.function
             || self.menu.is_some()
+            || !self.shows_scroll_top()
         {
             return;
         }
-        let header = if self.shows_scroll_top() {
-            &self.top_focus
-        } else {
-            &self.calendar_focus
-        };
+        let header = &self.top_focus;
         let next = if header.is_focused(window) {
             &self.focus
         } else if self.focus.is_focused(window) {
@@ -2141,8 +2069,6 @@ mod tests {
                 start: tomorrow,
                 end: Some(tomorrow + chrono::Duration::minutes(30)),
                 all_day: false,
-                tracking: "".into(),
-                series: "".into(),
                 color: "".into(),
                 meeting: true,
             }]),
@@ -2216,8 +2142,6 @@ mod tests {
                 start,
                 end: Some(start + chrono::Duration::minutes(30)),
                 all_day: false,
-                tracking: "".into(),
-                series: "".into(),
                 color: "".into(),
                 meeting: true,
             }]),

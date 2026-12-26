@@ -1817,35 +1817,6 @@ mod tests {
                 "Speaker 2",
             ],
         );
-        let sign_in = |cx: &mut gpui::VisualTestContext, user: Option<&'static str>| {
-            use crate::product::account::{Account, User};
-            cx.update(|_, cx| {
-                cx.set_global(Account {
-                    user: user.map(|id| User {
-                        id: id.into(),
-                        email: None,
-                        created_at: None,
-                    }),
-                    ..Default::default()
-                });
-                let live = bar.read(cx).live.clone();
-                live.update(cx, |live, cx| live.follow_account(&runtime, cx));
-            });
-        };
-        sign_in(cx, Some("h-ana"));
-        bar.read_with(cx, |bar, _| assert_eq!(bar.bubbles[0].speaker, "You"));
-        settle(
-            cx,
-            [
-                "Ana Lima (You)",
-                "Ben Ortiz",
-                "Speaker 3",
-                "Speaker 4",
-                "Speaker 2",
-                "Speaker 2",
-            ],
-        );
-        sign_in(cx, None);
         sql("DELETE FROM humans WHERE id = '00000000-0000-0000-0000-000000000000'");
 
         sql(r#"INSERT INTO app_settings (id, value_json) VALUES ('self_human_id', '"h-ben"')"#);

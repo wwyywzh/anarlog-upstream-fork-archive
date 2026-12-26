@@ -627,20 +627,6 @@ mod tests {
         while matches!(*state.borrow_and_update(), RuntimeState::Starting) {
             futures::executor::block_on(state.changed()).unwrap();
         }
-        futures::executor::block_on(
-            runtime
-                .submit(|services| async move {
-                    sqlx::query("INSERT INTO app_settings (id, value_json) VALUES (?, 'false')")
-                        .bind(crate::product::onboarding::NEEDED_KEY)
-                        .execute(services.db.pool())
-                        .await
-                        .map(|_| ())
-                        .map_err(|error| ServiceError::Failed(error.to_string().into()))
-                })
-                .unwrap()
-                .receive(),
-        )
-        .unwrap();
         cx.update(|cx| {
             crate::ui::theme::UiFonts::init(cx);
             cx.bind_keys(crate::native_events::workspace_bindings(cx));

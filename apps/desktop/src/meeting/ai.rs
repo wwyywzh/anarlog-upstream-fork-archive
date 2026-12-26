@@ -574,45 +574,10 @@ impl AiServices {
             .receive()
             .await?;
         if let Some(answer) = answer {
-            crate::log_err!(kind::save(&self.runtime, session.clone(), answer).await);
-        }
-        if crate::telemetry::telemetry_enabled()
-            && let Some(event) = meeting_note_completion_event(&self.runtime, session).await
-        {
-            crate::telemetry::track(event, &[]);
+            crate::log_err!(kind::save(&self.runtime, session, answer).await);
         }
         Ok((saved, provider))
     }
-}
-
-pub(super) async fn meeting_note_completion_event(
-    runtime: &RuntimeHandle,
-    session: SessionId,
-) -> Option<&'static str> {
-    let welcome = async {
-        runtime
-            .read(CancellationToken::new(), move |services| async move {
-                let rows = services
-                    .executor
-                    .execute(
-                        "SELECT CASE WHEN json_valid(event_json) THEN json_extract(event_json, '$.tracking_id') END = ? AS welcome FROM sessions WHERE id = ?".into(),
-                        vec![json!(WELCOME_TRACKING_ID), json!(session)],
-                    )
-                    .await
-                    .map_err(failure)?;
-                Ok(rows.first().map(|row| row["welcome"] == json!(1)))
-            })?
-            .receive()
-            .await
-    }
-    .await
-    .ok()
-    .flatten()?;
-    Some(if welcome {
-        "welcome_meeting_note_completed"
-    } else {
-        "meeting_note_completed"
-    })
 }
 
 pub(super) fn summary_document(markdown: &str) -> Result<Value> {
@@ -707,61 +672,13 @@ pub async fn generate_with(
 }
 
 pub fn record_enhancement_result<T>(
-    is_auto: bool,
-    provider: &str,
-    model: &str,
-    used_template: bool,
-    latency: std::time::Duration,
-    result: &Result<T>,
+    _is_auto: bool,
+    _provider: &str,
+    _model: &str,
+    _used_template: bool,
+    _latency: std::time::Duration,
+    _result: &Result<T>,
 ) {
-    let latency_ms = json!(latency.as_millis() as u64);
-    match result {
-        Ok(_) => {
-            crate::telemetry::track(
-                "note_enhanced",
-                &[
-                    ("is_auto", json!(is_auto)),
-                    ("llm_provider", json!(provider)),
-                    ("llm_model", json!(model)),
-                    ("used_template", json!(used_template)),
-                    ("summary_latency_ms", latency_ms),
-                ],
-            );
-            if used_template {
-                crate::telemetry::track(
-                    "template_applied",
-                    &[(
-                        "entry_point",
-                        json!(if is_auto { "auto_enhance" } else { "enhance" }),
-                    )],
-                );
-            }
-        }
-        Err(ServiceError::Cancelled | ServiceError::Busy) => {}
-        Err(error) => {
-            let [failure_stage, error_code, retryable, attempt] =
-                crate::telemetry::failure_properties(error, "generation");
-            crate::telemetry::track(
-                "enhancement_failed",
-                &[
-                    ("is_auto", json!(is_auto)),
-                    ("llm_provider", json!(provider)),
-                    ("summary_latency_ms", latency_ms),
-                    failure_stage,
-                    error_code,
-                    retryable,
-                    attempt,
-                ],
-            );
-            crate::telemetry::capture_operational_error(
-                "note_enhancement",
-                Some("generation"),
-                &error.to_string(),
-                Some(provider),
-                None,
-            );
-        }
-    }
 }
 
 pub struct SummaryContext {

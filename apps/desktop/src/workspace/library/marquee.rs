@@ -668,43 +668,4 @@ mod tests {
         assert_eq!(home.selected(cx), ["prep", "note-0", "note-1"]);
         home.close();
     }
-
-    #[gpui::test]
-    fn a_note_that_leaves_the_upcoming_card_mid_drag_leaves_the_box(cx: &mut gpui::TestAppContext) {
-        let now = Utc::now();
-        let at = |hours| -> Arc<str> { (now + chrono::Duration::hours(hours)).to_rfc3339().into() };
-        let mut prep = note("prep", now - chrono::Duration::days(3));
-        (prep.event_start, prep.event_end) = (at(1), at(2));
-        let (home, cx) = open(cx, vec![prep.clone()], 980.);
-        let connect = home
-            .runtime
-            .submit(|services| async move {
-                services
-                    .executor
-                    .execute(
-                        "INSERT INTO calendars (id, name, enabled) VALUES ('work', 'Work', 1)"
-                            .into(),
-                        Vec::new(),
-                    )
-                    .await
-                    .map_err(|error| {
-                        desktop_runtime::ServiceError::Failed(error.to_string().into())
-                    })
-            })
-            .unwrap();
-        futures::executor::block_on(connect.receive()).unwrap();
-        settle(cx, |cx| {
-            home.library
-                .read_with(cx, |library, _| library.events.connected)
-        });
-        press(point(px(60.), px(55.)), Modifiers::none(), cx);
-        drag(point(px(490.), px(70.)), cx);
-        assert_eq!(home.selected(cx), ["prep"]);
-
-        (prep.event_start, prep.event_end) = (at(-2), at(-1));
-        home.show(vec![prep], cx);
-        redraw(cx);
-        assert!(home.selected(cx).is_empty());
-        home.close();
-    }
 }

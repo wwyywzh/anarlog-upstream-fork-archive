@@ -7,8 +7,6 @@ use anlg_desktop_identity::{
     webview_storage::{self, WebviewStorage},
 };
 
-use crate::platform::deeplinks::SCHEMES;
-
 pub const COMPILED_CHANNEL: Option<&str> = option_env!("ANARLOG_CHANNEL");
 
 const SANDBOX_DIRECTORY: &str = ".anarlog-gpui-sandbox";
@@ -58,13 +56,6 @@ impl Storage {
         }
     }
 
-    pub fn pending_update(&self) -> PathBuf {
-        self.channel
-            .and_then(|channel| anlg_desktop_identity::app_cache_dir(channel.identifier()))
-            .unwrap_or_else(|| self.root.clone())
-            .join("pending-update")
-    }
-
     pub fn shipping_store(&self) -> Option<Arc<StoreJson>> {
         self.channel
             .map(|_| Arc::new(StoreJson::at(self.root.join(STORE_FILENAME))))
@@ -91,7 +82,7 @@ pub fn parse(
     }
 
     let mut profile = None;
-    let mut urls = Vec::new();
+    let urls = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let Some(text) = arg.to_str() else {
@@ -110,11 +101,6 @@ pub fn parse(
                 profile = Some(PathBuf::from(directory));
             }
             "--background" => {}
-            "--onboarding" => {
-                args.next();
-            }
-            text if text.starts_with("--onboarding=") || text.starts_with("--updater2-") => {}
-            text if is_deep_link(text) => urls.push(text.to_owned()),
             text => tracing::warn!(argument = text, "ignoring an unknown launch argument"),
         }
     }
@@ -140,15 +126,7 @@ pub fn parse(
 }
 
 pub fn relaunch_args(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
-    args.into_iter()
-        .filter(|arg| !arg.to_str().is_some_and(is_deep_link))
-        .collect()
-}
-
-fn is_deep_link(argument: &str) -> bool {
-    argument
-        .split_once(':')
-        .is_some_and(|(scheme, _)| SCHEMES.contains(&scheme))
+    args.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -225,13 +203,8 @@ mod tests {
             run(
                 &[
                     "--background",
-                    "--onboarding",
-                    "0",
-                    "--onboarding=123",
-                    "--updater2-skip-startup-migration=1",
                     "-psn_0_12345",
                     "--unknown",
-                    "anarlog://auth/callback?code=1",
                     "C:\\Users\\me",
                     "mailto:me@example.com",
                 ],
@@ -241,7 +214,7 @@ mod tests {
             .unwrap(),
             Launch::Run {
                 mode: Mode::Channel(Channel::Stable),
-                urls: vec!["anarlog://auth/callback?code=1".into()],
+                urls: vec![],
             }
         );
         assert_eq!(
@@ -251,14 +224,9 @@ mod tests {
     }
 
     #[test]
-    fn a_restart_does_not_open_the_launch_link_again() {
+    fn relaunch_args_preserves_launch_flags() {
         assert_eq!(
-            relaunch_args(args(&[
-                "--profile",
-                "/tmp/p",
-                "anarlog://auth/callback?code=1",
-                "--background",
-            ])),
+            relaunch_args(args(&["--profile", "/tmp/p", "--background"])),
             args(&["--profile", "/tmp/p", "--background"])
         );
     }

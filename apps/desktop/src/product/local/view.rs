@@ -236,9 +236,6 @@ impl LocalSettingsView {
                         }
                         if this.surface == Surface::Permissions {
                             for row in panel.rows.iter() {
-                                if row.id.as_ref() == "screen_recording" {
-                                    continue;
-                                }
                                 let status = permission_status_label(&row.detail);
                                 let changed = this
                                     .permission_statuses
@@ -248,14 +245,6 @@ impl LocalSettingsView {
                                 if changed {
                                     this.permission_statuses
                                         .insert(row.id.to_string(), status.to_owned());
-                                    crate::telemetry::track(
-                                        "permission_resolved",
-                                        &[
-                                            ("permission", serde_json::json!(row.id.as_ref())),
-                                            ("status", serde_json::json!(status)),
-                                            ("entry_point", serde_json::json!("settings")),
-                                        ],
-                                    );
                                 }
                             }
                         }
@@ -458,25 +447,8 @@ impl LocalSettingsView {
                                 )
                             })
                             .when_some(operation.filter(|_| !busy), |view, operation| {
-                                let prev = permission_status_label(&found.detail);
-                                let action_name = if action == "settings" {
-                                    "open_settings"
-                                } else {
-                                    "request"
-                                };
                                 view.cursor_pointer().on_click(cx.listener(
                                     move |this, _, _, cx| {
-                                        if id != "screen_recording" {
-                                            crate::telemetry::track(
-                                                "permission_requested",
-                                                &[
-                                                    ("permission", serde_json::json!(id)),
-                                                    ("previous_status", serde_json::json!(prev)),
-                                                    ("entry_point", serde_json::json!("settings")),
-                                                    ("action", serde_json::json!(action_name)),
-                                                ],
-                                            );
-                                        }
                                         this.choose(operation.clone(), cx)
                                     },
                                 ))
@@ -523,14 +495,6 @@ impl LocalSettingsView {
                 view.children(card(
                     "accessibility-permission",
                     row("accessibility", cx).into_iter().collect(),
-                ))
-                .child(group(
-                    "other-permissions",
-                    "OTHERS",
-                    [row("calendar", cx), row("screen_recording", cx)]
-                        .into_iter()
-                        .flatten()
-                        .collect(),
                 ))
             })
     }

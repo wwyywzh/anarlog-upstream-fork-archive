@@ -17,12 +17,72 @@ use desktop_runtime::{CancellationToken, RuntimeHandle, ServiceError, SessionId}
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-pub use crate::product::cloud::attachments::{
-    AttachmentBackupStatus, AttachmentCloudBackup, AttachmentHydrationState, AttachmentResolution,
-    set_attachment_cloud_sync_enabled,
-};
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachmentBackupStatus {
+    LocalOnly,
+    Syncing,
+    BackedUp,
+    Removing,
+    Failed,
+}
 
-pub const MAX_BYTES: u64 = anlg_e2ee::ATTACHMENT_BLOB_MAX_PLAINTEXT_BYTES;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentCloudBackup {
+    pub catalog_id: String,
+    pub enabled: bool,
+    pub backed_up: bool,
+    pub uploading: bool,
+    pub upload_failed: bool,
+    pub removing: bool,
+    pub delete_failed: bool,
+}
+
+impl AttachmentCloudBackup {
+    pub fn removal_failed(&self) -> bool {
+        !self.enabled && self.delete_failed
+    }
+
+    pub fn status(&self) -> AttachmentBackupStatus {
+        if self.enabled {
+            if self.backed_up {
+                AttachmentBackupStatus::BackedUp
+            } else if self.uploading {
+                AttachmentBackupStatus::Syncing
+            } else if self.upload_failed {
+                AttachmentBackupStatus::Failed
+            } else {
+                AttachmentBackupStatus::LocalOnly
+            }
+        } else if self.removing {
+            AttachmentBackupStatus::Removing
+        } else if self.delete_failed {
+            AttachmentBackupStatus::Failed
+        } else {
+            AttachmentBackupStatus::LocalOnly
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachmentHydrationState {
+    Ready,
+    Downloading,
+    CloudOnly,
+    Missing,
+}
+
+#[derive(Clone, Debug)]
+pub struct AttachmentResolution {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    pub state: AttachmentHydrationState,
+    pub path: Option<Arc<PathBuf>>,
+    pub backup: Option<AttachmentCloudBackup>,
+}
+
+pub const MAX_BYTES: u64 = 512 * 1024 * 1024;
 const COPY_BUFFER_BYTES: usize = 64 * 1024;
 const CACHE_LIMIT: usize = 128;
 const MAX_CONCURRENT_RESOLVES: usize = 3;
@@ -676,39 +736,19 @@ impl AttachmentService {
 
     pub async fn set_cloud_sync_enabled(
         &self,
-        session: SessionId,
-        attachment_id: String,
-        enabled: bool,
+        _session: SessionId,
+        _attachment_id: String,
+        _enabled: bool,
     ) -> Result<bool, String> {
-        let updated = set_attachment_cloud_sync_enabled(
-            &self.runtime,
-            session.clone(),
-            attachment_id,
-            enabled,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-        if updated {
-            self.forget_backup_states(&session);
-        }
-        Ok(updated)
+        Ok(false)
     }
 
     pub async fn back_up_new_attachment(
         &self,
-        session: SessionId,
-        attachment_id: String,
+        _session: SessionId,
+        _attachment_id: String,
     ) -> Result<bool, String> {
-        let queued = crate::product::cloud::attachments::start_note_attachment_backup(
-            &self.runtime,
-            attachment_id,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-        if queued {
-            self.forget_backup_states(&session);
-        }
-        Ok(queued)
+        Ok(false)
     }
 
     fn forget_backup_states(&self, session: &SessionId) {

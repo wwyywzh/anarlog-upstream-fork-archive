@@ -498,15 +498,7 @@ impl ExportModal {
                     return;
                 };
                 match result {
-                    Ok(export_summary) => {
-                        crate::telemetry::track(
-                            "session_exported",
-                            &[
-                                ("format", json!(export_format)),
-                                ("include_summary", json!(export_summary)),
-                                ("include_transcript", json!(form.transcript)),
-                            ],
-                        );
+                    Ok(_export_summary) => {
                         this.persist(settings.as_ref(), &submitted);
                         this.phase = ExportModalPhase::Ready {
                             settings: pending_settings.or(settings),

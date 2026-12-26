@@ -11,7 +11,6 @@ use super::playback::{Command, Playback, RATES, Snapshot, State};
 use super::upload::Uploads;
 use crate::ui::a11y::Accessible;
 use crate::{
-    product::account,
     ui::theme::{Theme, monospace_font, radius, theme},
     workspace::resource_list,
 };
@@ -309,7 +308,7 @@ fn bars(peaks: &[[f32; 2]], width: f32) -> Vec<[f32; 2]> {
 
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let pro = account::is_pro(cx);
+        let pro = true;
         let colors = theme(window);
         let row = div()
             .relative()

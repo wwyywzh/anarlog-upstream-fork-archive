@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use desktop_runtime::{
-    AttachmentId, DocumentSnapshot, HumanId, RuntimeHandle, ServiceError, SessionId,
+    AttachmentId, DocumentSnapshot, RuntimeHandle, ServiceError, SessionId,
 };
 use gpui::FocusHandle;
 
@@ -31,7 +31,6 @@ pub enum EditorEvent {
     Typed,
     OpenLink(Arc<str>),
     OpenAttachment(AttachmentId),
-    MentionHuman(HumanId),
 }
 
 #[derive(Clone, Debug)]
@@ -49,26 +48,13 @@ pub enum MeetingEvent {
 
 #[derive(Clone, Debug)]
 pub enum ProductRoute {
-    Onboarding,
     Permissions,
     Settings,
     Transcription,
     Intelligence,
-    Account,
-    Billing,
-    CloudSync,
-    Share(SessionId),
-    Import,
     Export(SessionId),
     Models,
-    Integrations,
-    Calendar,
 }
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ReadyUpdate(pub Option<Arc<str>>);
-
-impl gpui::Global for ReadyUpdate {}
 
 #[derive(Clone, Debug)]
 pub enum ProductEvent {

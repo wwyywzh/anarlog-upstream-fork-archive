@@ -219,40 +219,11 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
 }
 
 fn report_provider_failure(
-    error: &ServiceError,
-    provider: Option<&str>,
-    kind: Option<BatchFailureKind>,
-    latency: std::time::Duration,
+    _error: &ServiceError,
+    _provider: Option<&str>,
+    _kind: Option<BatchFailureKind>,
+    _latency: std::time::Duration,
 ) {
-    if matches!(error, ServiceError::Cancelled) {
-        return;
-    }
-    let [failure_stage, error_code, retryable, attempt] = match kind {
-        Some(kind) => crate::telemetry::failure_code_properties("provider", kind.as_str()),
-        None => crate::telemetry::failure_properties(error, "provider"),
-    };
-    let mut properties = vec![
-        ("mode", json!("batch")),
-        (
-            "transcription_latency_ms",
-            json!(latency.as_millis() as u64),
-        ),
-        failure_stage,
-        error_code,
-        retryable,
-        attempt,
-    ];
-    if let Some(provider) = provider {
-        properties.push(("provider", json!(provider)));
-    }
-    crate::telemetry::track("transcription_failed", &properties);
-    crate::telemetry::capture_operational_error_with_code(
-        "transcription",
-        Some("provider"),
-        &error.to_string(),
-        provider,
-        kind.map(BatchFailureKind::as_str),
-    );
 }
 
 struct Batch {
@@ -722,29 +693,11 @@ pub async fn transcribe(
     if cancellation.is_cancelled() {
         return Err(ServiceError::Cancelled);
     }
-    let provider_for_event = output.provider.clone();
-    let coverage = crate::telemetry::coverage_properties(output.coverage);
     let (words, hints) = stored_words(&output.response, &output.provider);
     if words.is_empty() {
-        crate::telemetry::track(
-            "transcription_failed",
-            &[
-                &[
-                    ("mode", json!("batch")),
-                    ("failure_stage", json!("persist")),
-                    ("provider", json!(provider_for_event)),
-                    ("error_code", json!("empty_transcript")),
-                    ("retryable", json!(false)),
-                    ("attempt", json!(1)),
-                    ("transcription_latency_ms", latency_ms()),
-                ][..],
-                &coverage,
-            ]
-            .concat(),
-        );
         return Err(failure(EMPTY_TRANSCRIPT));
     }
-    let saved = match runtime
+    let saved = runtime
         .submit(move |services| async move {
             save_whole_session(
                 services.db.pool(),
@@ -759,71 +712,10 @@ pub async fn transcribe(
             .await
         })?
         .receive()
-        .await
-    {
-        Ok(saved) => saved,
-        Err(error) => {
-            if !matches!(error, ServiceError::Cancelled) {
-                let [failure_stage, error_code, retryable, attempt] =
-                    crate::telemetry::failure_properties(&error, "persist");
-                crate::telemetry::track(
-                    "transcription_failed",
-                    &[
-                        &[
-                            ("mode", json!("batch")),
-                            ("provider", json!(provider_for_event)),
-                            failure_stage,
-                            error_code,
-                            retryable,
-                            attempt,
-                            ("transcription_latency_ms", latency_ms()),
-                        ][..],
-                        &coverage,
-                    ]
-                    .concat(),
-                );
-                crate::telemetry::capture_operational_error(
-                    "transcription",
-                    Some("persist"),
-                    &error.to_string(),
-                    Some(&provider_for_event),
-                    None,
-                );
-            }
-            return Err(error);
-        }
-    };
+        .await?;
     if !saved {
-        crate::telemetry::track(
-            "transcription_failed",
-            &[
-                &[
-                    ("mode", json!("batch")),
-                    ("failure_stage", json!("persist")),
-                    ("provider", json!(provider_for_event)),
-                    ("error_code", json!("truncated_replacement")),
-                    ("retryable", json!(false)),
-                    ("attempt", json!(1)),
-                    ("transcription_latency_ms", latency_ms()),
-                ][..],
-                &coverage,
-            ]
-            .concat(),
-        );
         return Err(failure(INCOMPLETE_TRANSCRIPT));
     }
-    crate::telemetry::track(
-        "transcription_completed",
-        &[
-            &[
-                ("mode", json!("batch")),
-                ("provider", json!(provider_for_event)),
-                ("transcription_latency_ms", latency_ms()),
-            ][..],
-            &coverage,
-        ]
-        .concat(),
-    );
     Ok(())
 }
 
@@ -1638,7 +1530,6 @@ impl Uploads {
                     )
                     .await;
                     let _ = updates.unbounded_send(Update::AudioChanged);
-                    crate::telemetry::track("file_uploaded", &[("file_type", json!("audio"))]);
                     let _ = updates.unbounded_send(Update::Phase(Phase::Transcribing));
                     transcribe_and_retain(&host, session, audio, updates, cancellation).await
                 })
@@ -1939,13 +1830,6 @@ impl Uploads {
             if let Ok(cues) = reply.receive().await
                 && cues > 0
             {
-                crate::telemetry::track(
-                    "file_uploaded",
-                    &[
-                        ("file_type", json!("transcript")),
-                        ("token_count", json!(cues)),
-                    ],
-                );
                 let _ = this.update(cx, |this, cx| this.transcribed(session, false, cx));
             }
         })

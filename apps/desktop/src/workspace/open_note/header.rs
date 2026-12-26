@@ -147,15 +147,7 @@ impl NoteView {
                                     .gap_1()
                                     .text_color(colors.foreground)
                                     .when(!human.is_empty(), |v| {
-                                        v.a11y_link(name.clone())
-                                            .cursor_pointer()
-                                            .hover(|s| s.underline())
-                                            .on_click(cx.listener(move |_, _, _, cx| {
-                                                cx.emit(NoteEvent::Open(Route::Human(
-                                                    human.clone(),
-                                                )))
-                                            }))
-                                            .child(facehash(&name, 14.))
+                                        v.child(facehash(&name, 14.))
                                     })
                                     .child(div().min_w_0().truncate().child(
                                         if index == 0 && people.len() > 1 {

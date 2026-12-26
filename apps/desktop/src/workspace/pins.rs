@@ -77,17 +77,10 @@ pub fn decode(raw: &str) -> Result<Vec<Route>, serde_json::Error> {
             .map(Arc::<str>::from);
         let route = match row["type"].as_str() {
             Some("sessions") => id.map(|id| Route::Session(SessionId(id))),
-            Some("humans") => id.map(Route::Human),
-            Some("organizations") => id.map(Route::Organization),
             Some("edit") => id.map(Route::Edit),
-            Some("contacts") => Some(Route::Contacts),
             Some("templates") => Some(Route::Templates),
-            Some("automations") => Some(Route::Automations),
             Some("folders") => Some(Route::Folders),
             Some("folder") => id.map(Route::Folder),
-            Some("calendar") => Some(Route::Calendar),
-            Some("changelog") => Some(Route::Changelog),
-            Some("onboarding") => Some(Route::Onboarding),
             Some("settings") => Some(Route::settings(
                 row["state"]["tab"].as_str().unwrap_or("app"),
             )),
@@ -115,18 +108,11 @@ pub fn encode(routes: &[Route]) -> Result<String, serde_json::Error> {
         .map(|route| {
             let (kind, id) = match route {
                 Route::Session(SessionId(id)) => ("sessions", Some(id)),
-                Route::Human(id) => ("humans", Some(id)),
-                Route::Organization(id) => ("organizations", Some(id)),
                 Route::Edit(id) => ("edit", Some(id)),
-                Route::Contacts => ("contacts", None),
                 Route::Templates => ("templates", None),
-                Route::Automations => ("automations", None),
                 Route::Folders => ("folders", None),
                 Route::Folder(id) => ("folder", Some(id)),
-                Route::Calendar => ("calendar", None),
-                Route::Changelog => ("changelog", None),
                 Route::Settings(_) => ("settings", None),
-                Route::Onboarding => ("onboarding", None),
                 _ => unreachable!("persistent_pin allowlist"),
             };
             let mut value = json!({"type":kind,"pinned":true});
@@ -162,7 +148,6 @@ mod tests {
             vec![
                 Route::Session(SessionId("note".into())),
                 Route::settings("meetings"),
-                Route::Contacts
             ]
         );
         assert_eq!(decode(&encode(&routes).unwrap()).unwrap(), routes);

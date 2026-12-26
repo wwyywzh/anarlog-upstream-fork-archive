@@ -235,32 +235,10 @@ struct GithubStates(HashMap<String, Option<bool>>);
 impl Global for GithubStates {}
 
 pub fn load_states<'a>(
-    rows: impl IntoIterator<Item = &'a Arc<Row>>,
-    runtime: &RuntimeHandle,
-    cx: &mut Context<EditorPane>,
+    _rows: impl IntoIterator<Item = &'a Arc<Row>>,
+    _runtime: &RuntimeHandle,
+    _cx: &mut Context<EditorPane>,
 ) {
-    for path in rows
-        .into_iter()
-        .flat_map(|row| &row.spans)
-        .filter_map(|span| issue_path(&span.node))
-    {
-        let states = &mut cx.default_global::<GithubStates>().0;
-        if states.contains_key(&path) {
-            continue;
-        }
-        states.insert(path.clone(), None);
-        let github = crate::workspace::task::github(runtime, cx);
-        cx.spawn(async move |pane, cx| {
-            let done = github.get(path.clone()).await.ok().map(|issue| {
-                issue["state"] == "closed" || !issue["pull_request"]["merged_at"].is_null()
-            });
-            let _ = pane.update(cx, |_, cx| {
-                cx.default_global::<GithubStates>().0.insert(path, done);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
 }
 
 fn done(node: &NodeRef, cx: &App) -> bool {

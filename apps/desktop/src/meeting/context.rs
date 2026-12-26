@@ -343,23 +343,8 @@ async fn snapshot(
         let title = string(row, "title")?.to_owned();
         let event: Value = serde_json::from_str(string(row, "event_json")?).unwrap_or(Value::Null);
         let event_name = event["title"].as_str().or_else(|| event["name"].as_str()).map(str::to_owned);
-        let series_id = session_series_id(row, &event);
-        let series_template = if series_id.is_empty() {
-            String::new()
-        } else {
-            let rule_rows = services
-                .executor
-                .execute(
-                    "SELECT id, value_json FROM app_settings WHERE id = ?".into(),
-                    vec![json!(crate::workspace::calendar_rules::TEMPLATES_ID)],
-                )
-                .await
-                .map_err(failure)?;
-            crate::workspace::calendar_rules::SeriesRules::from_rows(&rule_rows)
-                .template(series_id)
-                .map(|id| id.to_string())
-                .unwrap_or_default()
-        };
+        let _series_id = session_series_id(row, &event);
+        let series_template = String::new();
         let docs = services.executor.execute("SELECT id, session_id, body_format, body, updated_at, kind, template_id FROM session_documents WHERE session_id = ? AND deleted_at IS NULL AND kind NOT IN ('meeting_chat', 'meeting_screen') ORDER BY sort_order, created_at, id LIMIT 101".into(), vec![json!(session)]).await.map_err(failure)?;
         if docs.len() > 100 { return Err(failure("Meeting contains too many documents for AI context.")); }
         let is_summary = |document: &Value| document["kind"] == "summary" || document["kind"] == "template_output";
@@ -487,8 +472,7 @@ async fn snapshot(
                 let text = |key: &str| row[key].as_str().map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned);
                 Participant { name: row["name"].as_str().unwrap_or_default().into(), job_title: text("job_title"), organization: text("organization") }
             }).collect();
-        let chat = services.executor.execute(super::schedule::records::CHAT_SQL.into(), vec![json!(session)]).await.map_err(failure)?;
-        let meeting_chat = Some(super::schedule::records::chat_markdown(&super::schedule::records::parse_chat(&chat))).filter(|chat| !chat.is_empty());
+        let meeting_chat = None;
         let rows = services.executor.execute("SELECT memo FROM transcripts WHERE session_id = ? AND deleted_at IS NULL ORDER BY started_at_ms, id LIMIT 1".into(), vec![json!(session)]).await.map_err(failure)?;
         let pre_memo = transcript_memo(rows.first().and_then(|row| row["memo"].as_str()).unwrap_or_default());
         let rows = services.executor.execute("SELECT id, role, content, parts_json FROM chat_messages WHERE chat_group_id = ? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 20".into(), vec![json!(session)]).await.map_err(failure)?;

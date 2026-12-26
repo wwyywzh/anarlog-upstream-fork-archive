@@ -106,11 +106,8 @@ impl WorkspaceView {
         let colors = theme(window);
         let column = div().size_full().flex().justify_center();
         let timeline = self.home_shows_timeline(cx);
-        let card = timeline
-            .then(|| self.star_prompt_card(window, cx))
-            .flatten();
         self.library
-            .update(cx, |library, _| library.set_banner(card));
+            .update(cx, |library, _| library.set_banner(None));
         if !timeline {
             let header = div()
                 .absolute()
@@ -322,23 +319,10 @@ impl Render for WorkspaceView {
                 self.folders
                     .update(cx, |folders, cx| folders.render_nav(window, cx)),
             ),
-            Route::Automations => Some(
-                self.automations
-                    .update(cx, |automations, cx| automations.render_nav(window, cx)),
-            ),
             _ => None,
         };
-        let contacts = self.contacts.clone().filter(|_| route.contacts());
         let sidebar = if !column {
             None
-        } else if route == Route::Calendar {
-            Some(
-                div()
-                    .w(px(sidebar_width))
-                    .h_full()
-                    .flex_shrink_0()
-                    .child(self.calendar_sidebar.clone()),
-            )
         } else if let Some(nav) = resource_nav {
             Some(
                 div()
@@ -346,16 +330,6 @@ impl Render for WorkspaceView {
                     .h_full()
                     .flex_shrink_0()
                     .child(nav),
-            )
-        } else if let Some(contacts) = &contacts {
-            let list = contacts.read(cx).list();
-            list.update(cx, |list, cx| list.set_width(sidebar_width, cx));
-            Some(
-                div()
-                    .w(px(sidebar_width))
-                    .h_full()
-                    .flex_shrink_0()
-                    .child(list),
             )
         } else {
             let nav = self
@@ -385,15 +359,14 @@ impl Render for WorkspaceView {
         };
         let header_in_title_bar = self.route_content.is_none()
             && match &route {
-                Route::Session(_) | Route::Changelog => true,
+                Route::Session(_) => true,
                 Route::Folder(_) => self.folders.read(cx).in_title_bar(),
                 _ => false,
             };
         let top_row = self
             .top_row(!column, px(0.), window, cx)
             .filter(|_| !header_in_title_bar);
-        let home_in_title_bar =
-            route == Route::Home && self.route_content.is_none() && contacts.is_none();
+        let home_in_title_bar = route == Route::Home && self.route_content.is_none();
         if route == Route::Home {
             let title_row = home_in_title_bar.then(|| {
                 (
@@ -518,15 +491,10 @@ impl Render for WorkspaceView {
                         |view, content| view.child(content),
                     )
                     .when(self.route_content.is_none(), |view| match &route {
-                        _ if contacts.is_some() => view.child(contacts.clone().unwrap()),
                         Route::Session(_) => view.child(self.note.clone()),
-                        Route::Calendar => view.child(self.calendar.clone()),
                         Route::Templates => view.child(self.templates.clone()),
                         Route::Folders | Route::Folder(_) => view.child(self.folders.clone()),
-                        Route::Automations => view.child(self.automations.clone()),
-                        Route::DailySummary(_) => view,
                         Route::Edit(id) => view.child(self.edit_review(id.clone(), cx)),
-                        Route::Changelog => view.child(self.changelog(window, cx)),
                         Route::Home => view.child(self.home(window, cx)),
                         Route::Settings(_) => match self.native_startup.clone() {
                             Some(Err(error)) => {
@@ -642,7 +610,6 @@ impl Render for WorkspaceView {
             )
             .capture_key_down(cx.listener(Self::shortcuts))
             .on_key_down(cx.listener(Self::dismiss_overlay))
-            .on_key_down(cx.listener(Self::tab_through_star_prompt))
             .children(sidebar)
             .child(
                 div()

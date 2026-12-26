@@ -42,9 +42,7 @@ impl ChatMode {
             return self;
         }
         match to {
-            Route::Settings(_) | Route::SharedSession(_) | Route::SharedPreview(_) => {
-                Self::FloatingClosed
-            }
+            Route::Settings(_) => Self::FloatingClosed,
             Route::Session(_) if from != to => Self::FloatingClosed,
             _ => self,
         }
@@ -52,7 +50,7 @@ impl ChatMode {
 }
 
 pub fn shows_cta(route: &Route) -> bool {
-    matches!(route, Route::Home | Route::Session(_) | Route::Task(_))
+    matches!(route, Route::Home | Route::Session(_))
 }
 
 pub fn context_session(previous: Option<SessionId>, route: &Route) -> Option<SessionId> {
@@ -255,7 +253,7 @@ mod tests {
             ChatMode::RightPanelOpen.after_navigation(&Route::Home, &Route::settings("app")),
             ChatMode::FloatingClosed
         );
-        assert_eq!(open.after_navigation(&note, &Route::Calendar), open);
+        assert_eq!(open.after_navigation(&note, &Route::Templates), open);
         assert_eq!(
             ChatMode::FloatingClosed.after_navigation(&note, &other),
             ChatMode::FloatingClosed
@@ -267,7 +265,7 @@ mod tests {
         let id = SessionId("a".into());
         let current = context_session(None, &Route::Session(id.clone()));
         assert_eq!(current, Some(id.clone()));
-        assert_eq!(context_session(current.clone(), &Route::Calendar), Some(id));
+        assert_eq!(context_session(current.clone(), &Route::Templates), Some(id));
         assert_eq!(context_session(current, &Route::Home), None);
     }
 

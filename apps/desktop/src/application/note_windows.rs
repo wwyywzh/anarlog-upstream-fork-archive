@@ -24,32 +24,11 @@ impl ApplicationView {
                 {
                     cx.open_url(url)
                 }
-                EditorEvent::MentionHuman(id) => {
-                    let route = Route::Human(id.0.clone());
-                    this.in_main_window(true, cx, move |this, _, cx| {
-                        this.workspace
-                            .update(cx, |view, cx| view.open_route(route, false, cx))
-                    })
-                }
                 _ => {}
             }),
             cx.subscribe(view, |this, _, event: &EditorRequest, cx| match event {
                 EditorRequest::OpenSession(id) => this.open_note_window(id.clone().into(), cx),
-                EditorRequest::OpenOrganization(id) => {
-                    let route = Route::Organization(id.clone().into());
-                    this.in_main_window(true, cx, move |this, _, cx| {
-                        this.workspace
-                            .update(cx, |view, cx| view.open_route(route, false, cx))
-                    })
-                }
-                EditorRequest::OpenTask(route) => {
-                    let route = route.clone();
-                    this.in_main_window(true, cx, move |this, _, cx| {
-                        this.workspace
-                            .update(cx, |view, cx| view.open_route(route, true, cx))
-                    })
-                }
-                EditorRequest::MentionSearch { .. } => {}
+                _ => {}
             }),
             cx.subscribe(view, |this, _, event: &WorkspaceEvent, cx| {
                 if matches!(

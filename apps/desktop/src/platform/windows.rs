@@ -1,7 +1,6 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Restart {
     App,
-    Installer(std::path::PathBuf),
 }
 
 static RESTART: std::sync::Mutex<Option<Restart>> = std::sync::Mutex::new(None);
@@ -21,37 +20,6 @@ pub fn restart_requested() -> bool {
 
 pub fn remember_launch(executable: Option<std::path::PathBuf>, arguments: Vec<std::ffi::OsString>) {
     let _ = LAUNCH.set((executable, arguments));
-}
-
-#[cfg(any(windows, test))]
-fn escape_nsis_arg(arg: &std::ffi::OsStr) -> String {
-    let arg = arg.to_string_lossy();
-    let quote = arg.is_empty() || arg.chars().any(|c| c == ' ' || c == '\t' || c == '/');
-    let mut escaped = String::with_capacity(arg.len() + 2);
-    if quote {
-        escaped.push('"');
-    }
-    let mut backslashes = 0usize;
-    for ch in arg.chars() {
-        if ch == '\\' {
-            backslashes += 1;
-        } else {
-            if ch == '"' {
-                for _ in 0..=backslashes {
-                    escaped.push('\\');
-                }
-            }
-            backslashes = 0;
-        }
-        escaped.push(ch);
-    }
-    if quote {
-        for _ in 0..backslashes {
-            escaped.push('\\');
-        }
-        escaped.push('"');
-    }
-    escaped
 }
 
 pub fn run_requested_restart() -> std::io::Result<()> {
@@ -80,20 +48,6 @@ pub fn run_requested_restart() -> std::io::Result<()> {
                     std::process::id().to_string(),
                 );
             }
-            command
-        }
-        Restart::Installer(installer) => {
-            let mut command = super::process::command(installer);
-            command.args(crate::platform::updater::NSIS_UPDATE_ARGS);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                for arg in &arguments {
-                    command.raw_arg(escape_nsis_arg(arg));
-                }
-            }
-            #[cfg(not(windows))]
-            command.args(arguments);
             command
         }
     };

@@ -294,13 +294,6 @@ pub async fn transcribe(
                     return ServiceError::Cancelled;
                 }
                 let message = error.to_string();
-                crate::telemetry::capture_operational_error_with_code(
-                    "dictation",
-                    Some("provider"),
-                    &message,
-                    Some(&provider),
-                    Some(error.kind().as_str()),
-                );
                 failed(message)
             })?
         }

@@ -42,175 +42,6 @@ impl gpui::Global for TranscriptionPicks {}
 
 impl gpui::EventEmitter<DownloadModel> for ProviderView {}
 
-pub fn configure_when_paid(
-    services: ProviderServices,
-    os_in_eu: bool,
-    cx: &mut gpui::App,
-) -> Subscription {
-    let mut paid = false;
-    let mut check = move |cx: &mut gpui::App| {
-        let now = super::account::is_paid(cx);
-        if now
-            && !paid
-            && let Some(user) = cx
-                .try_global::<super::account::Account>()
-                .and_then(|account| account.user.clone())
-        {
-            let in_eu = os_in_eu
-                || cx
-                    .try_global::<super::processing::SignedInFromEu>()
-                    .is_some_and(|signed_in| signed_in.0);
-            configure(services.clone(), user.id, in_eu, cx);
-        }
-        paid = now;
-    };
-    check(cx);
-    cx.observe_global::<super::account::Account>(check)
-}
-
-pub fn configure(
-    services: ProviderServices,
-    account: std::sync::Arc<str>,
-    os_in_eu: bool,
-    cx: &mut gpui::App,
-) {
-    let job = services.runtime.clone().service({
-        let account = account.clone();
-        move |_| async move { configure_paid(&services, &account, os_in_eu).await }
-    });
-    match job {
-        Ok(reply) => cx
-            .spawn(async move |cx| match reply.receive().await {
-                Ok(Paid::Ask { device }) => {
-                    let question = super::processing::Question { account, device };
-                    cx.update(|cx| cx.set_global(super::processing::Ask(Some(question))));
-                }
-                Ok(Paid::Done) => {}
-                Err(error) => tracing::warn!(%error, "paid AI defaults were not saved"),
-            })
-            .detach(),
-        Err(error) => tracing::warn!(%error, "paid AI defaults were not saved"),
-    }
-}
-
-const PAID_KEYS: [&str; 4] = [
-    "current_stt_provider",
-    "current_stt_model",
-    "current_llm_provider",
-    "current_llm_model",
-];
-
-enum Paid {
-    Done,
-    Ask { device: bool },
-}
-
-async fn configure_paid(
-    services: &ProviderServices,
-    account: &str,
-    os_in_eu: bool,
-) -> Result<Paid> {
-    use super::processing::{DEVICE_AVAILABLE, ProcessingRegion, pin};
-    let (statements, local) = paid_defaults(services).await?;
-    if statements.is_empty() {
-        return Ok(Paid::Done);
-    }
-    let default = if os_in_eu {
-        ProcessingRegion::Pending
-    } else {
-        ProcessingRegion::Us
-    };
-    match pin(&services.runtime, account, default).await? {
-        Some(ProcessingRegion::Us) => {}
-        Some(ProcessingRegion::Pending) => {
-            return Ok(Paid::Ask {
-                device: DEVICE_AVAILABLE && local,
-            });
-        }
-        _ => return Ok(Paid::Done),
-    }
-    services
-        .runtime
-        .submit(move |services| async move {
-            services
-                .executor
-                .execute_transaction(statements)
-                .await
-                .map_err(failure)?;
-            Ok(())
-        })?
-        .receive()
-        .await?;
-    Ok(Paid::Done)
-}
-
-async fn paid_defaults(services: &ProviderServices) -> Result<(Vec<TransactionStatement>, bool)> {
-    let (stored, managed) = services
-        .runtime
-        .submit(|services| async move {
-            let read = |sql: &str| {
-                services
-                    .executor
-                    .execute(sql.into(), PAID_KEYS.iter().map(|key| json!(key)).collect())
-            };
-            let rows = read("SELECT id, value_json FROM app_settings WHERE id IN (?,?,?,?)")
-                .await
-                .map_err(failure)?;
-            let managed = read("SELECT id FROM managed_app_settings WHERE id IN (?,?,?,?)")
-                .await
-                .map_err(failure)?;
-            Ok((
-                rows.iter()
-                    .filter_map(|row| {
-                        Some((
-                            row["id"].as_str()?.to_owned(),
-                            row["value_json"].as_str()?.to_owned(),
-                        ))
-                    })
-                    .collect::<BTreeMap<_, _>>(),
-                managed
-                    .iter()
-                    .filter_map(|row| Some(row["id"].as_str()?.to_owned()))
-                    .collect::<std::collections::BTreeSet<_>>(),
-            ))
-        })?
-        .receive()
-        .await?;
-    let unmanaged = |kind: &str| {
-        !["provider", "model"]
-            .iter()
-            .any(|field| managed.contains(&format!("current_{kind}_{field}")))
-    };
-    let preferences = crate::meeting::config::preferences(&services.runtime).await?;
-    let mut values = Vec::new();
-    let stt = unmanaged("stt") && preferences.text("current_stt_provider").is_empty();
-    if stt {
-        values.extend([
-            ("current_stt_provider", "anarlog"),
-            ("current_stt_model", "cloud"),
-        ]);
-    }
-    let llm = unmanaged("llm") && uses_hosted_llm(services, &preferences).await;
-    if llm {
-        values.extend([
-            ("current_llm_provider", "anarlog"),
-            ("current_llm_model", "Auto"),
-        ]);
-    }
-    Ok((
-        values
-            .into_iter()
-            .map(|(key, value)| {
-                compare_and_set(key, &json!(value), stored.get(key).map(String::as_str))
-            })
-            .collect(),
-        (stt || crate::meeting::config::is_local(
-            &preferences.text("current_stt_provider"),
-            &preferences.text("current_stt_model"),
-        )) && (llm || preferences.text("current_llm_provider") == "apple_foundation"),
-    ))
-}
-
 fn compare_and_set(key: &str, value: &Value, original: Option<&str>) -> TransactionStatement {
     TransactionStatement {
         sql: "INSERT INTO app_settings (id,value_json,updated_at) SELECT ?1,?2,strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE (SELECT value_json FROM app_settings WHERE id=?1) IS ?3 ON CONFLICT(id) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at".into(),
@@ -1992,7 +1823,7 @@ impl ProviderView {
             })
             .cloned()
             .unwrap_or_default();
-        let cloud_paid = provider == "anarlog" && super::account::is_paid(cx);
+        let cloud_paid = false;
         let secret_rev = self
             .secret_revisions
             .get(&(kind, provider.to_owned()))
@@ -2289,11 +2120,8 @@ impl ProviderView {
                 entries
                     .into_iter()
                     .map(|entry| {
-                        let disabled_reason = if provider == "anarlog"
-                            && entry.id == "cloud"
-                            && !super::account::is_paid(cx)
-                        {
-                            Some(SharedString::from(crate::i18n::t("Upgrade to use", cx)))
+                        let disabled_reason = if provider == "anarlog" && entry.id == "cloud" {
+                            Some(SharedString::from(crate::i18n::t("Unavailable", cx)))
                         } else if self.downloads_on_pick(provider, &entry.id) {
                             Some(SharedString::from(match self.download_percent(&entry.id) {
                                 Some(percent) => {
@@ -2783,16 +2611,6 @@ impl ProviderView {
                                     .or_insert(0);
                                 *rev = rev.wrapping_add(1);
                             }
-                            crate::telemetry::track(
-                                "ai_provider_configured",
-                                &[
-                                    ("provider", serde_json::json!(provider)),
-                                    ("type", serde_json::json!(this.kind.key())),
-                                ],
-                            );
-                            let mut set = serde_json::Map::new();
-                            set.insert("has_configured_ai".into(), serde_json::json!(true));
-                            crate::telemetry::set_properties(set, serde_json::Map::new());
                         }
                         this.advance(Step::Done(Some(ReloadRestore::None)), cx);
                     }
@@ -3673,16 +3491,6 @@ impl ProviderView {
                         let name = subscription::provider_display_name(provider_id);
                         this.status =
                             notice.unwrap_or_else(|| format!("Connected {name} subscription."));
-                        crate::telemetry::track(
-                            "ai_provider_configured",
-                            &[
-                                ("provider", serde_json::json!(provider_id)),
-                                ("type", serde_json::json!("llm")),
-                            ],
-                        );
-                        let mut set = serde_json::Map::new();
-                        set.insert("has_configured_ai".into(), serde_json::json!(true));
-                        crate::telemetry::set_properties(set, serde_json::Map::new());
                         this.ensure_models(provider_id.to_owned(), true, cx);
                         this.reload(ReloadRestore::None, cx);
                         cx.notify();
@@ -6200,12 +6008,11 @@ impl ProviderView {
             .collect()
     }
 
-    fn picker_options(&self, cx: &gpui::App) -> Vec<(&'static str, String)> {
-        let paid = super::account::is_paid(cx);
-        self.picker_groups(cx)
+    fn picker_options(&self, _cx: &gpui::App) -> Vec<(&'static str, String)> {
+        self.picker_groups(_cx)
             .into_iter()
             .flat_map(|(info, models, _)| {
-                let locked = self.kind == ProviderKind::Llm && info.id == "anarlog" && !paid;
+                let locked = self.kind == ProviderKind::Llm && info.id == "anarlog";
                 models
                     .into_iter()
                     .filter(move |(model, _, disabled)| {
@@ -6318,7 +6125,6 @@ impl ProviderView {
     ) -> Stateful<Div> {
         let current_provider = self.provider();
         let current_model = self.model.read(cx).buffer.text.clone();
-        let paid = super::account::is_paid(cx);
         let groups = self.picker_groups(cx);
         let searching = !self.picker_search.read(cx).buffer.text.trim().is_empty();
         let show_rail = !searching && groups.len() > 1;
@@ -6328,7 +6134,7 @@ impl ProviderView {
         let mut highlighted_index = None;
         for (index, (info, models, manual)) in groups.into_iter().enumerate() {
             let provider = info.id;
-            let locked = self.kind == ProviderKind::Llm && provider == "anarlog" && !paid;
+            let locked = self.kind == ProviderKind::Llm && provider == "anarlog";
             let source = self.model_source(info, cx);
             let shared_source = provider != "anarlog"
                 && !info.subscription
@@ -7021,30 +6827,6 @@ mod tests {
         services: ProviderServices,
         on_device: Arc<std::sync::Mutex<crate::meeting::config::OnDeviceStatus>>,
         _directory: tempfile::TempDir,
-    }
-
-    fn set_paid(cx: &mut TestAppContext) {
-        use super::super::account::{self, Account, Claims, User};
-        cx.update(|cx| {
-            account::set(
-                Account {
-                    user: Some(User {
-                        id: "user".into(),
-                        email: None,
-                        created_at: None,
-                    }),
-                    claims: Some(Claims {
-                        entitlements: vec!["hyprnote_pro".into()],
-                        subscription_status: Some("active".into()),
-                        current_period_end: Some(account::now() + 86_400),
-                        ..Claims::default()
-                    }),
-                    workspaces: Some(vec![].into()),
-                    ..Account::default()
-                },
-                cx,
-            )
-        });
     }
 
     fn fixture(cx: &mut TestAppContext) -> Fixture {
@@ -8128,45 +7910,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn turning_paid_saves_anarlog_for_missing_and_unusable_choices(cx: &mut TestAppContext) {
-        let fixture = fixture(cx);
-        futures::executor::block_on(
-            fixture
-                .runtime
-                .submit(|services| async move {
-                    services
-                        .executor
-                        .execute(
-                            "INSERT INTO app_settings (id, value_json) VALUES ('current_llm_provider', '\"openai\"'), ('current_llm_model', '\"gpt-5\"')".into(),
-                            vec![],
-                        )
-                        .await
-                        .map_err(failure)
-                })
-                .unwrap()
-                .receive(),
-        )
-        .unwrap();
-        let services = fixture.services.clone();
-        let _watch = cx.update(|cx| configure_when_paid(services, false, cx));
-        cx.run_until_parked();
-        assert_eq!(fixture.setting("current_stt_provider"), None);
-        set_paid(cx);
-        for _ in 0..400 {
-            cx.run_until_parked();
-            if fixture.setting("current_llm_model").as_deref() == Some("Auto") {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert_eq!(fixture.setting("current_stt_provider").unwrap(), "anarlog");
-        assert_eq!(fixture.setting("current_stt_model").unwrap(), "cloud");
-        assert_eq!(fixture.setting("current_llm_provider").unwrap(), "anarlog");
-        assert_eq!(fixture.setting("current_llm_model").unwrap(), "Auto");
-        fixture.shutdown();
-    }
-
-    #[gpui::test]
     fn reopening_ai_shows_the_saved_provider_instead_of_an_unsaved_pick(cx: &mut TestAppContext) {
         let fixture = fixture(cx);
         futures::executor::block_on(
@@ -8234,23 +7977,6 @@ mod tests {
         fixture.shutdown();
     }
 
-    fn asked(cx: &mut TestAppContext) -> Option<super::super::processing::Question> {
-        let read = |cx: &mut TestAppContext| {
-            cx.read(|cx| {
-                cx.try_global::<super::super::processing::Ask>()
-                    .and_then(|ask| ask.0.clone())
-            })
-        };
-        for _ in 0..400 {
-            cx.run_until_parked();
-            if read(cx).is_some() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        read(cx)
-    }
-
     fn lock(fixture: &Fixture, key: &'static str, value_json: &'static str) {
         futures::executor::block_on(
             fixture
@@ -8272,102 +7998,6 @@ mod tests {
                 .receive(),
         )
         .unwrap();
-    }
-
-    #[gpui::test]
-    fn an_eu_account_is_asked_before_paid_defaults_switch_it_to_anarlog_cloud(
-        cx: &mut TestAppContext,
-    ) {
-        use super::super::processing::{DEVICE_AVAILABLE, ProcessingRegion, Question, choose};
-        let fixture = fixture(cx);
-        let services = fixture.services.clone();
-        let _watch = cx.update(|cx| configure_when_paid(services, true, cx));
-        set_paid(cx);
-        assert_eq!(
-            asked(cx),
-            Some(Question {
-                account: "user".into(),
-                device: DEVICE_AVAILABLE,
-            })
-        );
-        assert_eq!(fixture.setting("current_stt_provider"), None);
-        assert_eq!(fixture.setting("current_llm_provider"), None);
-
-        let answer = |region| {
-            futures::executor::block_on(choose(&fixture.runtime, "user", region)).unwrap();
-            let services = fixture.services.clone();
-            futures::executor::block_on(
-                fixture
-                    .runtime
-                    .service(move |_| async move { configure_paid(&services, "user", true).await })
-                    .unwrap()
-                    .receive(),
-            )
-            .unwrap()
-        };
-        assert!(matches!(answer(ProcessingRegion::Device), Paid::Done));
-        assert_eq!(fixture.setting("current_stt_provider"), None);
-        assert_eq!(fixture.setting("current_llm_provider"), None);
-        assert!(matches!(answer(ProcessingRegion::Us), Paid::Done));
-        assert_eq!(fixture.setting("current_stt_provider").unwrap(), "anarlog");
-        assert_eq!(fixture.setting("current_llm_provider").unwrap(), "anarlog");
-        fixture.shutdown();
-    }
-
-    #[gpui::test]
-    fn an_eu_sign_in_is_asked_even_when_the_plan_loads_before_its_region_is_pinned(
-        cx: &mut TestAppContext,
-    ) {
-        let fixture = fixture(cx);
-        let services = fixture.services.clone();
-        cx.update(|cx| cx.set_global(super::super::processing::SignedInFromEu(true)));
-        let _watch = cx.update(|cx| configure_when_paid(services, false, cx));
-        set_paid(cx);
-        assert_eq!(
-            asked(cx).map(|question| question.account).as_deref(),
-            Some("user")
-        );
-        assert_eq!(fixture.setting("current_stt_provider"), None);
-        assert_eq!(fixture.setting("current_llm_provider"), None);
-        fixture.shutdown();
-    }
-
-    fn local(fixture: &Fixture) -> bool {
-        let services = fixture.services.clone();
-        futures::executor::block_on(
-            fixture
-                .runtime
-                .service(move |_| async move { paid_defaults(&services).await })
-                .unwrap()
-                .receive(),
-        )
-        .unwrap()
-        .1
-    }
-
-    #[gpui::test]
-    fn a_locked_provider_keeps_this_device_out_of_the_eu_choice(cx: &mut TestAppContext) {
-        let fixture = fixture(cx);
-        assert!(local(&fixture));
-        lock(&fixture, "current_stt_provider", "\"deepgram\"");
-        assert!(!local(&fixture));
-        fixture.shutdown();
-    }
-
-    #[gpui::test]
-    fn a_chosen_provider_keeps_this_device_out_of_the_eu_choice(cx: &mut TestAppContext) {
-        let fixture = fixture(cx);
-        fixture.pick("deepgram", cx);
-        assert!(!local(&fixture));
-        fixture.shutdown();
-    }
-
-    #[gpui::test]
-    fn an_on_device_provider_keeps_this_device_in_the_eu_choice(cx: &mut TestAppContext) {
-        let fixture = fixture(cx);
-        fixture.pick("soniqo", cx);
-        assert!(local(&fixture));
-        fixture.shutdown();
     }
 
     #[gpui::test]
@@ -9308,71 +8938,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn paid_defaults_leave_managed_provider_settings_alone(cx: &mut TestAppContext) {
-        let fixture = fixture(cx);
-        lock(&fixture, "current_llm_provider", "\"\"");
-        let services = fixture.services.clone();
-        futures::executor::block_on(
-            fixture
-                .runtime
-                .service(move |_| async move { configure_paid(&services, "user", false).await })
-                .unwrap()
-                .receive(),
-        )
-        .unwrap();
-        assert_eq!(fixture.setting("current_stt_provider").unwrap(), "anarlog");
-        assert_eq!(fixture.setting("current_llm_provider").unwrap(), "");
-        assert_eq!(fixture.setting("current_llm_model"), None);
-        fixture.shutdown();
-    }
-
-    #[gpui::test]
-    fn a_choice_saved_while_paid_defaults_are_decided_is_kept(cx: &mut TestAppContext) {
-        let fixture = fixture(cx);
-        let services = fixture.services.clone();
-        let (statements, _) = futures::executor::block_on(
-            fixture
-                .runtime
-                .service(move |_| async move { paid_defaults(&services).await })
-                .unwrap()
-                .receive(),
-        )
-        .unwrap();
-        assert!(!statements.is_empty());
-        fixture.pick("deepgram", cx);
-        let written = futures::executor::block_on(
-            fixture
-                .runtime
-                .submit(move |services| async move {
-                    services
-                        .executor
-                        .execute_transaction(statements)
-                        .await
-                        .map_err(failure)
-                })
-                .unwrap()
-                .receive(),
-        );
-        assert!(written.is_err(), "the stale defaults are rejected");
-        assert_eq!(fixture.setting("current_stt_provider").unwrap(), "deepgram");
-        assert_eq!(fixture.setting("current_llm_provider"), None);
-        fixture.shutdown();
-    }
-
-    #[gpui::test]
     fn picking_anarlog_saves_its_hosted_model(cx: &mut TestAppContext) {
         let fixture = fixture(cx);
         fixture.pick("anarlog", cx);
         assert_eq!(fixture.setting("current_stt_model").unwrap(), "cloud");
         fixture.pick("deepgram", cx);
-        set_paid(cx);
         fixture.pick("anarlog", cx);
         assert_eq!(fixture.setting("current_stt_model").unwrap(), "cloud");
-        fixture
-            .view
-            .update(cx, |view, cx| view.select_kind(ProviderKind::Llm, cx));
-        fixture.pick("anarlog", cx);
-        assert_eq!(fixture.setting("current_llm_model").unwrap(), "Auto");
         fixture.shutdown();
     }
 
@@ -9421,15 +8993,12 @@ mod tests {
             "soniqo-parakeet-batch"
         );
 
-        set_paid(cx);
         fixture
             .view
             .update(cx, |view, cx| view.select_kind(ProviderKind::Llm, cx));
         fixture.settle(cx);
-        fixture.pick("anarlog", cx);
-        assert_eq!(fixture.setting("current_llm_provider").unwrap(), "anarlog");
         fixture.pick("apple_foundation", cx);
-        assert_eq!(fixture.setting("current_llm_provider").unwrap(), "anarlog");
+        assert_eq!(fixture.setting("current_llm_provider"), None);
         fixture.view.read_with(cx, |view, _| {
             assert!(
                 view.status.contains("Enable Apple Intelligence"),
@@ -10206,38 +9775,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn paid_defaults_keep_scaleway_when_the_keyring_is_unavailable(cx: &mut TestAppContext) {
-        let fixture = fixture(cx);
-        fixture.view.update(cx, |view, cx| {
-            view.select_kind(ProviderKind::Llm, cx);
-            view.draft = Some("scaleway");
-            view.model.update(cx, |input, cx| {
-                input.set_text("llama-3.3-70b-instruct".into(), cx);
-            });
-            view.save_choice(cx);
-        });
-        fixture.settle(cx);
-        let mut services = fixture.services.clone();
-        services.secret =
-            std::sync::Arc::new(|_, _| Box::pin(async { Err(failure("Keyring locked")) }));
-        futures::executor::block_on(configure_paid(&services, "account", false)).unwrap();
-        assert_eq!(
-            fixture.setting("current_stt_provider").as_deref(),
-            Some("anarlog")
-        );
-        assert_eq!(
-            fixture.setting("current_llm_provider").as_deref(),
-            Some("scaleway")
-        );
-        assert_eq!(
-            fixture.setting("current_llm_model").as_deref(),
-            Some("llama-3.3-70b-instruct")
-        );
-        fixture.shutdown();
-    }
-
-    #[gpui::test]
-    fn keyless_custom_lan_provider_saves_and_is_kept_by_paid_defaults(cx: &mut TestAppContext) {
+    fn keyless_custom_lan_provider_saves(cx: &mut TestAppContext) {
         let fixture = fixture(cx);
         fixture.view.update(cx, |view, cx| {
             view.select_kind(ProviderKind::Llm, cx);
@@ -13012,7 +12550,6 @@ mod tests {
         );
 
         fixture.pick("google_vertex_ai", cx);
-        set_paid(cx);
         fixture.view.update(cx, |view, cx| view.refresh(cx));
         fixture.settle(cx);
         fixture.pick("custom", cx);

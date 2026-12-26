@@ -149,16 +149,9 @@ impl Harness {
             .with_assets(desktop_gpui::workspace::assets::Assets)
             .run_embedded(|_| {});
         app.update(|cx| {
-            use desktop_gpui::{
-                meeting::upload::FilesGlobal, product, ui::theme::UiFonts, workspace::task,
-            };
+            use desktop_gpui::{meeting::upload::FilesGlobal, ui::theme::UiFonts};
             UiFonts::init(cx);
             cx.bind_keys(desktop_gpui::native_events::workspace_bindings(cx));
-            cx.set_global(product::local::imports::InstalledAppsOverride(Arc::new(
-                NoApps,
-            )));
-            cx.set_global(product::ticket::RemindersOverride(Arc::new(Reminders)));
-            cx.set_global(task::GithubOverride(Arc::new(NoGithub)));
             cx.set_global(FilesGlobal(Rc::new(NoFiles)));
             #[cfg(debug_assertions)]
             cx.set_global(desktop_gpui::meeting::capture::TestCapture {
@@ -584,17 +577,6 @@ fn prepare(runtime: &RuntimeHandle, fixtures: bool) {
     let reply = runtime
         .submit(move |services| async move {
             let failed = |error: sqlx::Error| ServiceError::Failed(error.to_string().into());
-            sqlx::query("INSERT INTO app_settings (id, value_json) VALUES (?, 'false')")
-                .bind(desktop_gpui::product::onboarding::NEEDED_KEY)
-                .execute(services.db.pool())
-                .await
-                .map_err(failed)?;
-            sqlx::query(
-                "INSERT INTO app_settings (id, value_json) VALUES ('github_star_prompt_answered', 'true')",
-            )
-            .execute(services.db.pool())
-            .await
-            .map_err(failed)?;
             for script in scripts {
                 sqlx::raw_sql(sqlx::AssertSqlSafe(script))
                     .execute(services.db.pool())
@@ -634,37 +616,4 @@ impl desktop_gpui::meeting::upload::Files for NoFiles {
     }
 
     fn open_folder(&self, _: &std::path::Path, _: &mut gpui::App) {}
-}
-
-struct NoApps;
-
-impl desktop_gpui::product::local::imports::InstalledApps for NoApps {
-    fn list(
-        &self,
-    ) -> desktop_runtime::Result<Vec<desktop_gpui::product::local::imports::InstalledApp>> {
-        Ok(Vec::new())
-    }
-}
-
-struct Reminders;
-
-impl desktop_gpui::product::ticket::Reminders for Reminders {
-    fn status(&self) -> desktop_gpui::product::ticket::Access {
-        desktop_gpui::product::ticket::Access::NotDetermined
-    }
-
-    fn request(&self) -> desktop_gpui::product::ticket::Access {
-        self.status()
-    }
-}
-
-struct NoGithub;
-
-impl desktop_gpui::workspace::task::Github for NoGithub {
-    fn get(
-        &self,
-        _: String,
-    ) -> futures::future::BoxFuture<'static, desktop_runtime::Result<serde_json::Value>> {
-        Box::pin(async { Err(ServiceError::Unsupported("no network in tests".into())) })
-    }
 }

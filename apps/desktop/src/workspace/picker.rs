@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{collections::VecDeque, sync::Arc};
 
 use anlg_desktop_identity::store_json::StoreJson;
 use desktop_runtime::{
@@ -6,7 +6,7 @@ use desktop_runtime::{
 };
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    ListAlignment, ListState, MouseButton, Pixels, Render, SharedString, Subscription, Task,
+    ListAlignment, ListState, MouseButton, Pixels, Render, SharedString, Subscription,
     TextRun, Window, div, list, prelude::*, px, svg,
 };
 use serde_json::json;
@@ -18,13 +18,10 @@ use super::{
 };
 use crate::shipping_store::{DESKTOP, RECENTLY_OPENED_SESSIONS};
 use crate::ui::a11y::Accessible;
-use crate::{
-    product::account,
-    ui::{
-        heading_script,
-        input::{InputEvent, TextInput},
-        theme::{heading_font, radius, theme},
-    },
+use crate::ui::{
+    heading_script,
+    input::{InputEvent, TextInput},
+    theme::{heading_font, radius, theme},
 };
 
 pub(super) const NOTES_QUERY: &str = "WITH base AS (
@@ -85,27 +82,11 @@ SELECT kind, id, title, created_at, event_start, event_end, has_event, has_relat
             WHERE p.session_id = s.id AND p.deleted_at IS NULL AND p.source <> 'excluded'), '')
             AS participants
     FROM local_sessions s
-    UNION ALL
-    SELECT 'shared', c.share_id, substr(c.title,1,4096), c.published_at, 1,
-        '', '', '', 0, 1, '', '', ''
-    FROM shared_session_cache c WHERE c.viewer_user_id = ?1
-        AND NOT (c.manage_access = 1 AND EXISTS(
-            SELECT 1 FROM sessions s WHERE s.id = c.session_id AND s.deleted_at IS NULL))
 ) ORDER BY julianday(date) DESC, source, date DESC, id";
 
 pub(super) const ENTITIES_QUERY: &str = "SELECT * FROM (
-SELECT 'person' AS kind, id, name, email FROM humans
-WHERE deleted_at IS NULL AND id <> COALESCE(?1, (SELECT user_id FROM (
-    SELECT owner_user_id AS user_id, updated_at, 0 AS source_priority FROM sessions
-      WHERE owner_user_id <> '' AND deleted_at IS NULL
-    UNION ALL SELECT id, updated_at, 1 FROM humans
-      WHERE id = owner_user_id AND id <> '' AND deleted_at IS NULL
-    UNION ALL SELECT owner_user_id, updated_at, 2 FROM chat_groups
-      WHERE owner_user_id <> '' AND deleted_at IS NULL
-  ) ORDER BY source_priority, updated_at DESC, user_id LIMIT 1), '00000000-0000-0000-0000-000000000000')
-UNION ALL SELECT 'organization', id, name, '' FROM organizations WHERE deleted_at IS NULL
-UNION ALL SELECT 'folder', id, path, '' FROM folders WHERE deleted_at IS NULL AND path <> ''
-) ORDER BY CASE WHEN name <> '' THEN name ELSE email END COLLATE NOCASE, id";
+SELECT 'folder' AS kind, id, path AS name, '' AS email FROM folders WHERE deleted_at IS NULL AND path <> ''
+) ORDER BY name COLLATE NOCASE, id";
 
 const RECENT_KEY: &str = "gpui_recent_sessions";
 
@@ -131,7 +112,6 @@ pub struct NotePicker {
     offset: Pixels,
     generation: Generation,
     cancel: CancellationToken,
-    search_task: Option<Task<()>>,
     _subscription: Subscription,
     _locale_subscription: Subscription,
 }
@@ -181,7 +161,6 @@ impl NotePicker {
             offset: px(0.),
             generation: Generation::default(),
             cancel: CancellationToken::new(),
-            search_task: None,
             _subscription: subscription,
             _locale_subscription: locale_subscription,
         };
@@ -230,7 +209,6 @@ impl NotePicker {
         self.cancel.cancel();
         self.cancel = CancellationToken::new();
         let generation = self.generation.advance();
-        let viewer = self.viewer.clone();
         let active = self.active.clone();
         let locale = crate::i18n::current_locale(cx).to_owned();
         let now = chrono::Utc::now();
@@ -239,20 +217,17 @@ impl NotePicker {
             .read(self.cancel.clone(), move |services| async move {
                 let rows = services
                     .executor
-                    .execute(NOTES_QUERY.into(), vec![json!(viewer)])
+                    .execute(NOTES_QUERY.into(), vec![])
                     .await
                     .map_err(failure)?;
                 let entities = services
                     .executor
-                    .execute(ENTITIES_QUERY.into(), vec![json!(viewer)])
+                    .execute(ENTITIES_QUERY.into(), vec![])
                     .await
                     .map_err(failure)?;
                 let notes = rows
                     .iter()
                     .filter(|row| {
-                        if row["kind"] == "shared" {
-                            return true;
-                        }
                         let id = row["id"].as_str().unwrap_or_default();
                         if active.as_ref().is_some_and(|open| open.0.as_ref() == id) {
                             return true;
@@ -372,52 +347,6 @@ impl NotePicker {
             self.list.splice(0..old, self.rows.len());
         } else {
             self.list.reset(self.rows.len());
-            let has_query = !self.input.read(cx).buffer.text.trim().is_empty();
-            if has_query {
-                self.search_task = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(300))
-                        .await;
-                    let _ = this.update(cx, |this, cx| {
-                        if this.input.read(cx).buffer.text.trim().is_empty() {
-                            return;
-                        }
-                        let mut result_count = 0usize;
-                        let mut entity_types = std::collections::BTreeSet::new();
-                        for row in &this.rows {
-                            match row {
-                                Row::Page(_) => {
-                                    result_count += 1;
-                                    entity_types.insert("page");
-                                }
-                                Row::Note { note, .. } => {
-                                    result_count += 1;
-                                    entity_types.insert(match note.route {
-                                        Route::SharedSession(_) => "shared_session",
-                                        _ => "session",
-                                    });
-                                }
-                                Row::Entity(entity) => {
-                                    result_count += 1;
-                                    entity_types.insert(entity.kind.key());
-                                }
-                                Row::Heading { .. } | Row::Gap => {}
-                            }
-                        }
-                        let entity_types: Vec<&'static str> = entity_types.into_iter().collect();
-                        crate::telemetry::track(
-                            "search_performed",
-                            &[
-                                ("entry_point", json!("open_note_dialog")),
-                                ("result_count", json!(result_count)),
-                                ("entity_types", json!(entity_types)),
-                            ],
-                        );
-                    });
-                }));
-            } else {
-                self.search_task = None;
-            }
         }
         cx.notify();
     }
@@ -437,24 +366,6 @@ impl NotePicker {
         if let Some(row) = self.selected.and_then(|index| self.rows.get(index))
             && let Some((route, new_tab)) = row.destination()
         {
-            let result_type = match row {
-                Row::Page(_) => "page",
-                Row::Note { note, .. } => match note.route {
-                    Route::SharedSession(_) => "shared_session",
-                    _ => "session",
-                },
-                Row::Entity(entity) => entity.kind.key(),
-                Row::Heading { .. } | Row::Gap => "unknown",
-            };
-            let had_query = !self.input.read(cx).buffer.text.trim().is_empty();
-            crate::telemetry::track(
-                "search_result_opened",
-                &[
-                    ("entry_point", json!("open_note_dialog")),
-                    ("result_type", json!(result_type)),
-                    ("had_query", json!(had_query)),
-                ],
-            );
             cx.emit(PickerEvent::Open(route, new_tab));
         }
     }
@@ -530,7 +441,7 @@ impl NotePicker {
                         SharedString::new_static(page_label.text),
                         page_label.locale,
                         search::hint(*page).map(|hint| crate::i18n::t_shared(hint, cx)),
-                        account::locked(page.id, page.requires_pro, &account::current(cx)),
+                        false,
                     )
                 }
                 Row::Note { note, .. } => {
@@ -541,11 +452,7 @@ impl NotePicker {
                         (note.title.clone().into(), crate::i18n::SOURCE_LOCALE)
                     };
                     (
-                        if matches!(note.route, Route::SharedSession(_)) {
-                            "workspace/UsersIcon.svg"
-                        } else {
-                            "workspace/FileTextIcon.svg"
-                        },
+                        "workspace/FileTextIcon.svg",
                         note_title,
                         locale,
                         None,
@@ -632,11 +539,7 @@ impl NotePicker {
 pub(super) fn note(row: &serde_json::Value) -> Note {
     let id = row["id"].as_str().unwrap_or_default();
     Note {
-        route: if row["kind"] == "shared" {
-            Route::SharedSession(id.into())
-        } else {
-            Route::Session(SessionId(id.into()))
-        },
+        route: Route::Session(SessionId(id.into())),
         title: row["title"].as_str().unwrap_or_default().into(),
         participants: search::participant_words(row["participants"].as_str().unwrap_or_default()),
     }
@@ -644,25 +547,13 @@ pub(super) fn note(row: &serde_json::Value) -> Note {
 
 pub(super) fn entity(row: &serde_json::Value) -> search::Entity {
     let name = row["name"].as_str().unwrap_or_default();
-    let email = row["email"].as_str().unwrap_or_default();
-    let (kind, label, hint) = match row["kind"].as_str() {
-        Some("folder") => {
-            let (parent, folder) = name.rsplit_once('/').unwrap_or(("", name));
-            (Kind::Folder, folder, parent)
-        }
-        Some("organization") => (Kind::Organization, name, ""),
-        _ if name.is_empty() => (Kind::Person, email, ""),
-        _ => (Kind::Person, name, email),
-    };
+    let (parent, folder) = name.rsplit_once('/').unwrap_or(("", name));
     search::Entity {
-        kind,
+        kind: Kind::Folder,
         id: row["id"].as_str().unwrap_or_default().into(),
-        label: label.into(),
-        hint: hint.into(),
-        words: search::participant_words(&match kind {
-            Kind::Person => format!("{label} {hint}"),
-            _ => format!("{label} {hint}").replace('@', " "),
-        }),
+        label: folder.into(),
+        hint: parent.into(),
+        words: search::participant_words(&format!("{folder} {parent}").replace('@', " ")),
     }
 }
 

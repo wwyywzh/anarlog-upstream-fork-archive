@@ -105,44 +105,14 @@ impl PreferencesView {
             "dark" => "dark",
             _ => "system",
         };
-        let mut system = vec![
-            self.grouped_switch_row(
-                "autostart",
-                i18n::t_resolved("Start Anarlog at login", cx),
-                None,
-                true,
-                &colors,
-                cx,
-            ),
-            self.grouped_switch_row(
-                "automatic_updates",
-                i18n::t_resolved("Download updates automatically", cx),
-                crate::platform::updater::installs_automatically().then(|| {
-                    i18n::t(
-                        "Downloaded updates install the next time you open Anarlog.",
-                        cx,
-                    )
-                }),
-                true,
-                &colors,
-                cx,
-            ),
-            self.grouped_switch_row(
-                "restart_for_updates",
-                i18n::t_resolved("Restart automatically to install updates", cx),
-                Some(i18n::t(
-                    "When an update is ready, Anarlog restarts after a 30-second countdown you can cancel. It waits for meetings to end.",
-                    cx,
-                )),
-                true,
-                &colors,
-                cx,
-            ),
-        ];
-        system.extend(
-            self.ready_update(&colors, cx)
-                .map(|row| (row.into_any_element(), None)),
-        );
+        let mut system = vec![self.grouped_switch_row(
+            "autostart",
+            i18n::t_resolved("Start Anarlog at login", cx),
+            None,
+            true,
+            &colors,
+            cx,
+        )];
         if macos {
             system.push(self.grouped_switch_row(
                 "show_app_in_dock",
@@ -311,23 +281,12 @@ impl PreferencesView {
                 cx,
             ),
         ];
-        let whats_new = i18n::t_resolved("What's new", cx);
         let mut about = vec![(
             controls::setting_row(
                 format!("Anarlog {}", crate::platform::package::VERSION),
                 None,
                 false,
-                controls::outline_button(
-                    "settings-whats-new",
-                    whats_new.text,
-                    true,
-                    &colors,
-                    Some(Box::new(cx.listener(|_, _, _, cx| {
-                        cx.emit(super::OpenSettingsPage("changelog"))
-                    }))),
-                )
-                .a11y_language(whats_new.locale)
-                .debug_selector(|| "settings-whats-new".into()),
+                div(),
                 &colors,
             )
             .into_any_element(),
@@ -337,7 +296,6 @@ impl PreferencesView {
             about.extend(self.menu_items(&colors, cx));
         }
         page(32.)
-            .children(self.lock_banner(&["automatic_updates"], &colors, cx))
             .child(controls::settings_group(
                 "general-settings",
                 system,
@@ -800,44 +758,6 @@ impl PreferencesView {
         rows
     }
 
-    fn ready_update(&self, colors: &Theme, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
-        let version = cx
-            .try_global::<crate::contracts::ReadyUpdate>()?
-            .0
-            .clone()?;
-        let (title, title_locale) = i18n::tf_resolved(
-            "Anarlog {0} is ready to install",
-            &[("0", version.as_ref())],
-            cx,
-        );
-        let detail = (self.flag("automatic_updates")
-            && crate::platform::updater::installs_automatically())
-        .then(|| i18n::t_shared("It installs the next time you open Anarlog.", cx));
-        let restart = i18n::t_resolved("Restart to Apply Update", cx);
-        Some(
-            controls::setting_row(
-                title,
-                detail,
-                false,
-                i18n::locale_scope(
-                    "locale:restart-to-update",
-                    restart.locale,
-                    controls::outline_button(
-                        "restart-to-update",
-                        restart.text,
-                        true,
-                        colors,
-                        Some(Box::new(
-                            cx.listener(|_, _, _, cx| cx.emit(super::RestartToUpdate)),
-                        )),
-                    ),
-                ),
-                colors,
-            )
-            .a11y_language(title_locale),
-        )
-    }
-
     fn export_location(&self, colors: &Theme, cx: &mut Context<Self>) -> Div {
         let stored = self.text("export_directory");
         let path = if stored.is_empty() {
@@ -980,7 +900,7 @@ impl PreferencesView {
             ("typewriter-key", "Typewriter Key"),
             ("walnut", "Walnut"),
         ];
-        let pro = super::account::is_pro(cx);
+        let pro = true;
         let stored = self.text("app_icon");
         let default = crate::platform::system_settings::DEFAULT_ICON;
         fn resolve(value: &'static str) -> &'static str {
@@ -1002,7 +922,6 @@ impl PreferencesView {
             Hsla::from(gpui::rgb(if dark { dark_color } else { light })).opacity(alpha)
         };
         let writable = self.writable("app_icon");
-        let requires_pro = i18n::t_resolved("Requires Anarlog Pro", cx);
         div()
             .flex()
             .flex_col()
@@ -1028,19 +947,8 @@ impl PreferencesView {
                                 };
                             div()
                                 .id(SharedString::from(format!("app-icon-{value}")))
-                                .a11y_radio(
-                                    if locked {
-                                        format!("{name}, {}", requires_pro.text)
-                                    } else {
-                                        name.to_owned()
-                                    },
-                                    selected,
-                                )
-                                .a11y_language(if locked {
-                                    requires_pro.locale
-                                } else {
-                                    i18n::SOURCE_LOCALE
-                                })
+                                .a11y_radio(name.to_owned(), selected)
+                                .a11y_language(i18n::SOURCE_LOCALE)
                                 .group(SharedString::from(format!("app-icon-{value}")))
                                 .relative()
                                 .p(px(2.))
@@ -1123,9 +1031,7 @@ impl PreferencesView {
                                     )
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if locked {
-                                        cx.emit(super::PlanRequired);
-                                    } else if writable {
+                                    if writable {
                                         this.set("app_icon", json!(value), cx);
                                     }
                                 }))
@@ -1163,14 +1069,6 @@ impl PreferencesView {
                 cx,
             ),
             self.grouped_switch_row(
-                "notification_event",
-                i18n::t_resolved("Upcoming meetings", cx),
-                None,
-                enabled,
-                &colors,
-                cx,
-            ),
-            self.grouped_switch_row(
                 "notification_recording",
                 i18n::t_resolved("Recording reminders", cx),
                 None,
@@ -1180,7 +1078,7 @@ impl PreferencesView {
             ),
             self.grouped_switch_row(
                 "notification_completion_sound",
-                i18n::t_resolved("Play a sound when a summary or sync finishes", cx),
+                i18n::t_resolved("Play a sound when a summary finishes", cx),
                 None,
                 enabled,
                 &colors,
@@ -1253,14 +1151,6 @@ impl PreferencesView {
                         .flex()
                         .flex_col()
                         .gap_6()
-                        .child(self.switch_row(
-                            "notification_cloudsync_complete",
-                            i18n::t_resolved("Sync finished", cx),
-                            None,
-                            enabled,
-                            &colors,
-                            cx,
-                        ))
                         .when(bounce, |view| {
                             view.child(self.switch_row(
                                 "notification_bounce",
@@ -1585,13 +1475,9 @@ impl PreferencesView {
     }
 
     pub(super) fn meetings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        const ACCESS_WIDTH: f32 = 240.;
         let colors = theme(window);
-        let pro = super::account::is_pro(cx);
         let macos = cfg!(target_os = "macos");
         let windows = cfg!(target_os = "windows");
-        let share = self.text("default_meeting_share_access");
-        let only_me = i18n::t_resolved("Only me", cx);
         let notify = !self.flag("notification_disabled");
         let detect = self.flag("notification_detect");
         let automatic = self.flag("auto_start_scheduled_meetings");
@@ -1610,112 +1496,6 @@ impl PreferencesView {
             )
         };
         let section = |title, group| div().child(section_title(title).mb_4()).child(group);
-        let access = self.dropdown_select(
-            "default_meeting_share_access",
-            vec![
-                SelectOption::localized("me", only_me),
-                SelectOption::localized(
-                    "participants",
-                    i18n::t_resolved("People in the meeting", cx),
-                ),
-                SelectOption::localized(
-                    "workspace",
-                    i18n::t_resolved("Everyone in the workspace", cx),
-                ),
-            ],
-            &share,
-            only_me,
-            self.writable("default_meeting_share_access"),
-            false,
-            ACCESS_WIDTH,
-            |this, value, cx| this.set("default_meeting_share_access", json!(value), cx),
-            window,
-            cx,
-        );
-        let narrow = window.viewport_size().width < px(640.);
-        let mut privacy = vec![(
-            setting_row(
-                i18n::t_resolved("Who can open new meeting notes", cx),
-                None,
-                false,
-                div()
-                    .when(narrow, |view| view.w_full())
-                    .child(div().w(px(ACCESS_WIDTH)).max_w_full().child(access)),
-                &colors,
-            )
-            .when(narrow, |row| {
-                row.flex_col().flex_nowrap().items_stretch().gap_2()
-            })
-            .into_any_element(),
-            None,
-        )];
-        if !windows {
-            privacy.push(self.grouped_switch_row(
-                "consent_auto_send_chat",
-                i18n::t_resolved("Post a recording notice in the meeting chat", cx),
-                None,
-                true,
-                &colors,
-                cx,
-            ));
-        }
-        let gated = |(row, toggle): (AnyElement, Option<controls::Handler>),
-                     cx: &mut Context<Self>| {
-            (
-                plan_gate(pro, div().w_full().child(row), cx)
-                    .w_full()
-                    .into_any_element(),
-                toggle,
-            )
-        };
-        let upcoming = vec![
-            self.grouped_switch_row(
-                "home_upcoming_meetings_only",
-                i18n::t_resolved("Show only meetings in Upcoming", cx),
-                Some(i18n::t(
-                    "Hides events without other attendees or a meeting link. Calendar still shows every event.",
-                    cx,
-                )),
-                true,
-                &colors,
-                cx,
-            ),
-            self.grouped_switch_row(
-                "auto_pre_meeting_brief",
-                i18n::t_resolved("Prepare a brief before meetings", cx),
-                Some(i18n::t(
-                    "When you open an upcoming meeting, or an hour before it starts, writes a short brief from related earlier notes, such as past meetings with the same people or the same recurring series. Your AI model receives the meeting's details and those notes.",
-                    cx,
-                )),
-                true,
-                &colors,
-                cx,
-            ),
-            gated(
-                self.grouped_gated_switch_row(
-                    "auto_start_scheduled_meetings",
-                    i18n::t_resolved("Record scheduled meetings automatically", cx),
-                    None,
-                    pro,
-                    true,
-                    &colors,
-                    cx,
-                ),
-                cx,
-            ),
-            gated(
-                self.grouped_gated_switch_row(
-                    "auto_join_scheduled_meetings",
-                    i18n::t_resolved("Open the meeting link when recording starts", cx),
-                    None,
-                    pro,
-                    automatic,
-                    &colors,
-                    cx,
-                ),
-                cx,
-            ),
-        ];
         let mut recording = Vec::new();
         if !windows {
             recording.push(self.grouped_switch_row(
@@ -1791,19 +1571,6 @@ impl PreferencesView {
             cx,
         );
         page(32.)
-            .children(self.lock_banner(
-                &["auto_start_scheduled_meetings", "auto_pre_meeting_brief"],
-                &colors,
-                cx,
-            ))
-            .child(section(
-                i18n::t_resolved("Privacy", cx),
-                controls::settings_group("meeting-privacy-settings", privacy, &colors),
-            ))
-            .child(section(
-                i18n::t_resolved("Upcoming meetings", cx),
-                controls::settings_group("upcoming-meetings-settings", upcoming, &colors),
-            ))
             .child(section(
                 i18n::t_resolved("Recording", cx),
                 controls::settings_group("recording-settings", recording, &colors),
@@ -2013,25 +1780,6 @@ impl PreferencesView {
         let retention = self.text("audio_retention");
         let retention_keys = ["audio_retention", "save_recordings"];
         let section = |title, group| div().child(section_title(title).mb_4()).child(group);
-        let shared = [
-            self.switch_row(
-                "telemetry_consent",
-                i18n::t_resolved("Share usage data", cx),
-                None,
-                true,
-                &colors,
-                cx,
-            ),
-            self.switch_row(
-                "crash_reporting_consent",
-                i18n::t_resolved("Share error reports", cx),
-                None,
-                true,
-                &colors,
-                cx,
-            ),
-        ]
-        .map(|row| (row, None));
         let keep_recordings = locked_setting_row(
             i18n::t_resolved("Keep recordings", cx),
             None,
@@ -2104,18 +1852,9 @@ impl PreferencesView {
             .map(|row| (row, None));
         page(32.)
             .children(self.lock_banner(
-                &[
-                    "telemetry_consent",
-                    "crash_reporting_consent",
-                    "audio_retention",
-                    "save_recordings",
-                ],
+                &["audio_retention", "save_recordings"],
                 &colors,
                 cx,
-            ))
-            .child(section(
-                i18n::t_resolved("Shared with Anarlog", cx),
-                controls::settings_group("shared-with-anarlog-settings", shared, &colors),
             ))
             .child(section(
                 i18n::t_resolved("On this device", cx),
@@ -2126,7 +1865,7 @@ impl PreferencesView {
 
     pub(super) fn dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme(window);
-        let pro = super::account::is_pro(cx);
+        let pro = true;
         let dictation = [
             self.grouped_gated_switch_row(
                 "dictation_enabled",
@@ -2286,14 +2025,11 @@ impl PreferencesView {
         });
         let keys = self.dictation_keys(cx);
         let capturing = self.shortcut_capture == Some(ShortcutCapture::Dictation);
-        let enabled = super::account::is_pro(cx) && self.writable("dictation_shortcut");
+        let enabled = self.writable("dictation_shortcut");
         let shortcut_label = i18n::t_resolved("Dictation shortcut", cx);
         let press_shortcut = i18n::t_resolved("Press shortcut…", cx);
         let retry = status.zip(unavailable).filter(|_| {
-            !capturing
-                && self.section == "shortcuts"
-                && super::account::is_pro(cx)
-                && self.flag("dictation_enabled")
+            !capturing && self.section == "shortcuts" && self.flag("dictation_enabled")
         });
         let a11y = if capturing {
             (press_shortcut.text.to_owned(), press_shortcut.locale)
@@ -2422,7 +2158,7 @@ impl PreferencesView {
 
     pub(super) fn shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme(window);
-        let pro = super::account::is_pro(cx);
+        let pro = true;
         let section = |title, group| div().child(section_title(title).mb_4()).child(group);
         let query = self.shortcut_query.trim().to_lowercase();
         let capture = self.shortcut_capture;
@@ -2701,15 +2437,14 @@ impl PreferencesView {
     pub(super) fn vocabulary(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme(window);
         let terms = stored_terms(&self.text("personalization_dictionary_terms"));
-        let enabled =
-            super::account::is_pro(cx) && self.writable("personalization_dictionary_terms");
+        let enabled = self.writable("personalization_dictionary_terms");
         div()
             .flex()
             .flex_col()
             .gap_4()
             .child(section_title(i18n::t_resolved("Vocabulary", cx)))
             .child(plan_gate(
-                super::account::is_pro(cx),
+                true,
                 div()
                     .flex()
                     .flex_col()
@@ -3011,8 +2746,7 @@ impl PreferencesView {
 
     pub(super) fn save_recording_shortcut(&mut self, shortcut: String, cx: &mut Context<Self>) {
         self.set_shortcut_capture(None, cx);
-        if super::account::is_pro(cx)
-            && self.flag("dictation_enabled")
+        if self.flag("dictation_enabled")
             && crate::recording_shortcut::hotkeys_conflict(
                 &shortcut,
                 &self.text("dictation_shortcut"),
@@ -3381,12 +3115,8 @@ fn dictation_status_label(
     }
 }
 
-fn plan_gate(allowed: bool, content: Div, cx: &mut Context<PreferencesView>) -> Div {
-    super::account_view::plan_gate(
-        allowed,
-        content,
-        cx.listener(|_, _, _, cx| cx.emit(super::PlanRequired)),
-    )
+fn plan_gate(_allowed: bool, content: Div, _cx: &mut Context<PreferencesView>) -> Div {
+    content
 }
 
 pub(super) fn stored_terms(stored: &str) -> Vec<String> {

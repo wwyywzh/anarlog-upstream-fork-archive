@@ -16,7 +16,7 @@ use serde_json::json;
 
 use super::{ApplicationView, lock, startup, toasts};
 use crate::{
-    contracts::{MeetingIntent, ProductRoute},
+    contracts::MeetingIntent,
     i18n,
     meeting::{
         automation::{Platform, apps::MicApp, notify::Prefs},
@@ -105,8 +105,7 @@ impl Target {
                AND NOT EXISTS (SELECT 1 FROM transcripts WHERE session_id = s.id)
                AND NOT EXISTS (SELECT 1 FROM session_attachments WHERE session_id = s.id
                                AND (content_type LIKE 'audio/%' OR filename LIKE 'audio.%'))
-               AND NOT EXISTS (SELECT 1 FROM app_settings WHERE id = ?)
-               AND EXISTS (SELECT 1 FROM app_settings WHERE id = 'onboarding_needed' AND value_json = 'false')".into(),
+               AND NOT EXISTS (SELECT 1 FROM app_settings WHERE id = ?)".into(),
             vec![json!(session), json!(dismissal_key(session))],
         )?.receive().await?;
         if rows.is_empty()
@@ -215,7 +214,6 @@ impl ApplicationView {
             || self.product.is_some()
             || startup::is_active(cx)
             || lock::is_gated(cx)
-            || self.instruction.read(cx).is_active()
         {
             return None;
         }
@@ -297,14 +295,7 @@ impl ApplicationView {
         cx: &mut Context<Self>,
     ) {
         let automation = self.automation.read(cx);
-        if NativeMenu::active(cx)
-            || lock::is_gated(cx)
-            || startup::is_active(cx)
-            || self
-                .product
-                .as_ref()
-                .is_some_and(|product| matches!(product.read(cx).route, ProductRoute::Onboarding))
-        {
+        if NativeMenu::active(cx) || lock::is_gated(cx) || startup::is_active(cx) {
             return;
         }
         let Some(platform) = automation.reminder_platform(&app.id) else {

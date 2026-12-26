@@ -241,9 +241,7 @@ impl LiveState {
         session: Option<SessionId>,
         cx: &mut Context<Self>,
     ) {
-        let viewer = crate::product::account::current(cx)
-            .user
-            .map(|user| user.id);
+        let viewer = None;
         let same_note = self.note_speakers_watch.as_ref().map(|(id, ..)| id) == session.as_ref();
         if same_note && self.viewer == viewer {
             return;

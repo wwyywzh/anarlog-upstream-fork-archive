@@ -16,13 +16,6 @@ use super::{
 use crate::ui::a11y::Accessible;
 use crate::{
     meeting::capture::CaptureService,
-    product::{
-        cloud::resources::ResourceKind,
-        sharing::{
-            resource_dialog::{ResourceDialogEvent, ResourceShareDialog},
-            shared_library::SharedLibrary,
-        },
-    },
     ui::{
         components::floating,
         input::{InputEvent, TextInput},
@@ -32,7 +25,6 @@ use crate::{
 
 pub enum FoldersEvent {
     Back,
-    SignIn,
     Navigate(crate::workspace::navigation::Route),
     OpenNote(desktop_runtime::SessionId),
     NewNote(Arc<str>),
@@ -83,9 +75,6 @@ pub struct FoldersView {
     picker: Option<(Entity<IconPicker>, Subscription)>,
     icon_overrides: std::collections::HashMap<Arc<str>, Glyph>,
     actions_open: bool,
-    signed_in: bool,
-    sharing: Option<(Entity<ResourceShareDialog>, Subscription)>,
-    shared_library: Entity<SharedLibrary>,
     busy: bool,
     message: String,
     cancel: CancellationToken,
@@ -124,9 +113,6 @@ impl FoldersView {
             }
             cx.notify();
         });
-        let shared_library = cx.new(|cx| {
-            SharedLibrary::new(runtime.clone(), ResourceKind::Folder, search.clone(), cx)
-        });
         Self {
             runtime,
             library: Arc::default(),
@@ -146,9 +132,6 @@ impl FoldersView {
             picker: None,
             icon_overrides: std::collections::HashMap::new(),
             actions_open: false,
-            signed_in: false,
-            sharing: None,
-            shared_library,
             busy: false,
             message: String::new(),
             cancel: CancellationToken::new(),
@@ -159,36 +142,12 @@ impl FoldersView {
         }
     }
 
-    fn share(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.editor.as_ref().map(|editor| editor.path.clone()) else {
-            return;
-        };
-        let title = folders::display_name(&path).into();
-        let runtime = self.runtime.clone();
-        let dialog =
-            cx.new(|cx| ResourceShareDialog::new(runtime, ResourceKind::Folder, path, title, cx));
-        let subscription = cx.subscribe(&dialog, |this, _, event, cx| {
-            this.sharing = None;
-            if let ResourceDialogEvent::Navigate(route) = event {
-                cx.emit(FoldersEvent::Navigate(route.clone()));
-            }
-            cx.notify();
-        });
-        self.sharing = Some((dialog, subscription));
-        cx.notify();
-    }
-
     pub(super) fn set_title_bar(&mut self, leading: AnyView) {
         self.title_bar = Some(leading);
     }
 
     pub(super) fn in_title_bar(&self) -> bool {
         self.title_bar.is_some() && self.route.is_some()
-    }
-
-    pub fn set_signed_in(&mut self, signed_in: bool, cx: &mut Context<Self>) {
-        self.signed_in = signed_in;
-        cx.notify();
     }
 
     pub fn watch(&mut self, cx: &mut Context<Self>) {
@@ -1281,8 +1240,7 @@ impl FoldersView {
                                 } else {
                                     view.children(rows)
                                 }
-                            })
-                            .child(self.shared_library.clone()),
+                            }),
                     )
             })
             .into_any_element()
@@ -1300,7 +1258,6 @@ impl FoldersView {
         let name_focused = editor.name.focus_handle(cx).is_focused(window);
         let instructions_focused = editor.instructions.focus_handle(cx).is_focused(window);
         let title_bar = self.title_bar.as_ref().filter(|_| self.route.is_some());
-        let share = crate::i18n::t_resolved("Share", cx);
         let more = crate::i18n::t_resolved("More", cx);
         let name_width = {
             let font = crate::ui::theme::heading_font();
@@ -1400,14 +1357,6 @@ impl FoldersView {
                         div()
                             .flex()
                             .items_center()
-                            .child(
-                                ghost_icon_button("folder-share", "Share08Icon", colors)
-                                    .a11y_button(share.text)
-                                    .a11y_language(share.locale)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.share(cx);
-                                    })),
-                            )
                             .child(
                                 ghost_icon_button("folder-actions", "MoreHorizontalIcon", colors)
                                     .a11y_button(more.text)
@@ -1841,9 +1790,6 @@ impl Render for FoldersView {
             })
             .when_some(self.dialog.as_ref(), |view, dialog| {
                 view.child(list::modal(window, self.render_dialog(dialog, window, cx)))
-            })
-            .when_some(self.sharing.as_ref(), |view, (dialog, _)| {
-                view.child(list::modal(window, dialog.clone().into_any_element()))
             })
     }
 }

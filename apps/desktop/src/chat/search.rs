@@ -1,11 +1,9 @@
-use std::collections::BTreeSet;
-
 use chrono::DateTime;
 use desktop_runtime::{
     CancellationToken, Result, RuntimeHandle, SearchFilters, SearchOptions, SearchRequest,
     SearchResult, ServiceError,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::meeting::model::failure;
 
@@ -16,61 +14,10 @@ pub async fn query(
     request: SearchRequest,
     cancel: CancellationToken,
 ) -> Result<SearchResult> {
-    let started = std::time::Instant::now();
-    let filter_count = usize::from(request.filters.created_at.is_some())
-        + usize::from(request.filters.doc_type.is_some())
-        + usize::from(request.filters.facet.is_some());
-    let result = match runtime.search(request, cancel) {
+    match runtime.search(request, cancel) {
         Ok(reply) => reply.receive().await,
         Err(error) => Err(error),
-    };
-    let latency_ms = started.elapsed().as_millis() as u64;
-    match &result {
-        Ok(found) => {
-            let entity_types = found
-                .hits
-                .iter()
-                .map(|hit| hit.document.doc_type.as_str())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>();
-            crate::telemetry::track(
-                "search_performed",
-                &[
-                    ("outcome", json!("succeeded")),
-                    ("latency_ms", json!(latency_ms)),
-                    ("filter_count", json!(filter_count)),
-                    ("result_count", json!(found.hits.len())),
-                    ("entity_types", json!(entity_types)),
-                ],
-            );
-        }
-        Err(error) if !matches!(error, ServiceError::Cancelled) => {
-            let [failure_stage, error_code, retryable, attempt] =
-                crate::telemetry::failure_properties(error, "query");
-            crate::telemetry::track(
-                "search_performed",
-                &[
-                    ("outcome", json!("failed")),
-                    ("latency_ms", json!(latency_ms)),
-                    ("filter_count", json!(filter_count)),
-                    failure_stage,
-                    error_code,
-                    retryable,
-                    attempt,
-                ],
-            );
-            crate::telemetry::capture_operational_error(
-                "search",
-                Some("query"),
-                &error.to_string(),
-                None,
-                None,
-            );
-        }
-        Err(_) => {}
     }
-    result
 }
 
 fn timestamp(value: &str) -> i64 {

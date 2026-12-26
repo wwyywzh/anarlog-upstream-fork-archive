@@ -2348,102 +2348,6 @@ AudioOnlyLost + AudioBack -> AudioOnly { setup: Provider, lost: None }, repair c
         std::fs::remove_dir_all(directory).unwrap();
     }
 
-    #[test]
-    fn each_failed_finish_is_reported_to_sentry_once() {
-        use tracing_subscriber::layer::SubscriberExt as _;
-
-        fn reports(listener_error: Option<&str>, fail_final_write: bool) -> Vec<Vec<String>> {
-            let captured = crate::telemetry::capture_sanitized(|| {
-                let _subscriber = tracing::subscriber::set_default(
-                    tracing_subscriber::registry().with(crate::telemetry::sentry_tracing_layer()),
-                );
-                let executor = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .unwrap();
-                executor.block_on(async {
-                    let directory = std::env::temp_dir()
-                        .join(format!("anarlog-capture-{}", uuid::Uuid::new_v4()));
-                    std::fs::create_dir(&directory).unwrap();
-                    let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
-                        database: directory.join("db.sqlite"),
-                    })
-                    .unwrap();
-                    ready.receive().await.unwrap();
-                    let state = prepare_listening_state(
-                        &runtime,
-                        &SessionId("fixture".into()),
-                        directory.clone(),
-                        "cap-fail",
-                        &Activities::default(),
-                        false,
-                        0,
-                    )
-                    .await;
-                    if fail_final_write {
-                        runtime
-                            .submit(|services| async move {
-                                services
-                                    .executor
-                                    .execute(
-                                        "CREATE TRIGGER finish_fails BEFORE UPDATE OF ended_at_ms ON transcripts BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END".into(),
-                                        Vec::new(),
-                                    )
-                                    .await
-                                    .map(|_| ())
-                                    .map_err(failure)
-                            })
-                            .unwrap()
-                            .receive()
-                            .await
-                            .unwrap();
-                    }
-                    let (_meeting_runtime, meeting_router) = test_meeting();
-                    let storage: Arc<dyn StorageRuntime> = Arc::new(Storage);
-                    let mut finishing = tokio::task::JoinSet::new();
-                    let ended = SessionLifecycleEvent::Inactive {
-                        session_id: "fixture".into(),
-                        audio_path: None,
-                        error: listener_error.map(str::to_owned),
-                    };
-                    dispatch_lifecycle(
-                        &runtime,
-                        &state,
-                        &meeting_router,
-                        &storage,
-                        &mut finishing,
-                        ended,
-                        Some("cap-fail".into()),
-                    )
-                    .await
-                    .unwrap();
-                    while finishing.join_next().await.is_some() {}
-                    assert_eq!(state.lock().unwrap().lifecycle.phase(), Phase::Failed);
-                    runtime.shutdown().await.unwrap();
-                    std::fs::remove_dir_all(directory).unwrap();
-                });
-            });
-            crate::telemetry::fingerprints(&captured)
-        }
-
-        let _consent = crate::telemetry::consent_test_guard();
-        crate::telemetry::set_crash_reporting_enabled(true);
-        let listener_failed = reports(Some("audio_stream_failed"), false);
-        let final_write_failed = reports(None, true);
-        crate::telemetry::set_crash_reporting_enabled(false);
-
-        assert_eq!(listener_failed.len(), 1, "{listener_failed:?}");
-        assert_eq!(
-            listener_failed[0][0], "transcription",
-            "{listener_failed:?}"
-        );
-        assert_eq!(final_write_failed.len(), 1, "{final_write_failed:?}");
-        assert!(
-            final_write_failed[0][0].starts_with("desktop_gpui::meeting::capture:"),
-            "{final_write_failed:?}"
-        );
-    }
-
     #[tokio::test]
     async fn inactive_failure_sets_error_incomplete_and_revision_with_failed_phase() {
         let directory =
@@ -4448,37 +4352,6 @@ AudioOnlyLost + AudioBack -> AudioOnly { setup: Provider, lost: None }, repair c
         assert_eq!(row[0]["status"], "processing");
         assert_eq!(row[0]["availability"], "present");
 
-        let query_id = session_id.clone();
-        let share_attachments_processing = runtime
-            .submit(move |services| async move {
-                crate::product::cloud::shared_attachments::load_session_share_attachments(
-                    services.db.pool(),
-                    &query_id,
-                )
-                .await
-                .map_err(failure)
-            })
-            .unwrap()
-            .receive()
-            .await
-            .unwrap();
-        let share_audio_before_complete =
-            crate::product::sharing::share_audio_item(&share_attachments_processing, &[], None)
-                .expect(
-                    "cataloged recording must already qualify for Share audio while processing",
-                );
-        assert_eq!(
-            share_audio_before_complete.id.as_ref(),
-            expected_attachment_id
-        );
-        assert_eq!(
-            share_audio_before_complete.source_type.as_ref(),
-            "session_audio"
-        );
-        assert!(share_audio_before_complete.local_present);
-        assert!(share_audio_before_complete.available);
-        assert!(!share_audio_before_complete.included);
-
         let complete_state = prepare_listening_state(
             &runtime,
             &session,
@@ -4506,7 +4379,7 @@ AudioOnlyLost + AudioBack -> AudioOnly { setup: Provider, lost: None }, repair c
         .unwrap();
 
         let query_id = session_id.clone();
-        let (status, share_attachments) = runtime
+        let status = runtime
             .submit(move |services| async move {
                 let status: String = sqlx::query_scalar(
                     "SELECT json_extract(metadata_json, '$.transcript_status')
@@ -4517,14 +4390,7 @@ AudioOnlyLost + AudioBack -> AudioOnly { setup: Provider, lost: None }, repair c
                 .fetch_one(services.db.pool())
                 .await
                 .map_err(failure)?;
-                let attachments =
-                    crate::product::cloud::shared_attachments::load_session_share_attachments(
-                        services.db.pool(),
-                        &query_id,
-                    )
-                    .await
-                    .map_err(failure)?;
-                Ok((status, attachments))
+                Ok(status)
             })
             .unwrap()
             .receive()
@@ -4532,21 +4398,13 @@ AudioOnlyLost + AudioBack -> AudioOnly { setup: Provider, lost: None }, repair c
             .unwrap();
         assert_eq!(status, "complete");
 
-        let share_audio = crate::product::sharing::share_audio_item(&share_attachments, &[], None)
-            .expect("cataloged live recording must remain in Share audio toggle");
-        assert_eq!(share_audio.id.as_ref(), expected_attachment_id);
-        assert_eq!(share_audio.source_type.as_ref(), "session_audio");
-        assert!(share_audio.local_present);
-        assert!(share_audio.available);
-        assert!(!share_audio.included);
-
         super::super::upload::delete_audio(&runtime, audio_dir, session.clone())
             .await
             .unwrap();
         assert!(!audio_file.exists());
 
         let query_id = session_id.clone();
-        let (deleted_rows, share_attachments_after) = runtime
+        let deleted_rows = runtime
             .submit(move |services| async move {
                 let rows = services
                     .executor
@@ -4560,14 +4418,7 @@ AudioOnlyLost + AudioBack -> AudioOnly { setup: Provider, lost: None }, repair c
                     )
                     .await
                     .map_err(failure)?;
-                let attachments =
-                    crate::product::cloud::shared_attachments::load_session_share_attachments(
-                        services.db.pool(),
-                        &query_id,
-                    )
-                    .await
-                    .map_err(failure)?;
-                Ok((rows, attachments))
+                Ok(rows)
             })
             .unwrap()
             .receive()
@@ -4576,10 +4427,6 @@ AudioOnlyLost + AudioBack -> AudioOnly { setup: Provider, lost: None }, repair c
         assert_eq!(deleted_rows.len(), 1);
         assert_eq!(deleted_rows[0]["tombstoned"], 1);
         assert_eq!(deleted_rows[0]["availability"], "absent");
-        assert!(
-            crate::product::sharing::share_audio_item(&share_attachments_after, &[], None)
-                .is_none()
-        );
 
         runtime.shutdown().await.unwrap();
     }
@@ -4682,7 +4529,7 @@ AudioOnlyLost + AudioBack -> AudioOnly { setup: Provider, lost: None }, repair c
         .unwrap();
 
         let query_id = session_id.clone();
-        let (filename, size_bytes, status, share_attachments) = runtime
+        let (filename, size_bytes, status) = runtime
             .submit(move |services| async move {
                 let (filename, size_bytes, status): (String, i64, String) = sqlx::query_as(
                     "SELECT filename, size_bytes,
@@ -4694,14 +4541,7 @@ AudioOnlyLost + AudioBack -> AudioOnly { setup: Provider, lost: None }, repair c
                 .fetch_one(services.db.pool())
                 .await
                 .map_err(failure)?;
-                let attachments =
-                    crate::product::cloud::shared_attachments::load_session_share_attachments(
-                        services.db.pool(),
-                        &query_id,
-                    )
-                    .await
-                    .map_err(failure)?;
-                Ok((filename, size_bytes, status, attachments))
+                Ok((filename, size_bytes, status))
             })
             .unwrap()
             .receive()
@@ -4710,15 +4550,6 @@ AudioOnlyLost + AudioBack -> AudioOnly { setup: Provider, lost: None }, repair c
         assert_eq!(filename, "audio.mp3");
         assert_eq!(size_bytes, audio_bytes.len() as i64);
         assert_eq!(status, "complete");
-
-        let share_audio = crate::product::sharing::share_audio_item(&share_attachments, &[], None)
-            .expect("nested vault recording must appear in Share audio toggle");
-        assert_eq!(
-            share_audio.id.as_ref(),
-            format!("session-audio:{session_id}")
-        );
-        assert!(share_audio.local_present);
-        assert!(share_audio.available);
 
         runtime.shutdown().await.unwrap();
     }
@@ -5727,25 +5558,6 @@ AudioOnlyLost + AudioBack -> AudioOnly { setup: Provider, lost: None }, repair c
         runtime.shutdown().await.unwrap();
     }
 
-    type SentryReports = Arc<std::sync::Mutex<Vec<::sentry::protocol::Event<'static>>>>;
-
-    fn capture_sentry_reports() -> (SentryReports, Arc<::sentry::Hub>) {
-        let reports = SentryReports::default();
-        let sink = reports.clone();
-        let client = ::sentry::Client::from(::sentry::apply_defaults(::sentry::ClientOptions {
-            dsn: "https://public@example.ingest.sentry.io/123456"
-                .parse()
-                .ok(),
-            before_send: Some(Arc::new(move |event| {
-                sink.lock().unwrap().push(event);
-                None
-            })),
-            ..Default::default()
-        }));
-        let hub = Arc::new(::sentry::Hub::new(Some(Arc::new(client)), Arc::default()));
-        (reports, hub)
-    }
-
     async fn serve_unavailable_provider() -> (String, tokio::task::JoinHandle<()>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -5871,101 +5683,6 @@ AudioOnlyLost + AudioBack -> AudioOnly { setup: Provider, lost: None }, repair c
         writer.finalize().unwrap();
     }
 
-    #[tokio::test]
-    #[allow(clippy::await_holding_lock)]
-    async fn a_failed_finalizing_repair_sends_one_report_tagged_with_its_kind() {
-        use ::sentry::SentryFutureExt;
-
-        let _lock = CAPTURE_TEST_LOCK.lock().await;
-        let _consent = crate::telemetry::consent_test_guard();
-        let (reports, hub) = capture_sentry_reports();
-        let dir = tempfile::tempdir().unwrap();
-        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
-            database: dir.path().join("finalizing-failure.sqlite"),
-        })
-        .unwrap();
-        ready.receive().await.unwrap();
-        let (server_url, server_task) = serve_unavailable_provider().await;
-
-        let storage: Arc<dyn StorageRuntime> = Arc::new(DirStorage(dir.path().to_path_buf()));
-        let (_meeting_runtime, meeting_router) = test_meeting();
-        let activities = Activities::default();
-        let session = SessionId(format!("s-fin-fail-{}", uuid::Uuid::new_v4()).into());
-        let session_dir = session_directory(&storage.vault_base().unwrap(), &session).unwrap();
-        let chunks = session_dir.join("audio-recovery");
-        std::fs::create_dir_all(&chunks).unwrap();
-        let state = prepare_listening_state(
-            &runtime,
-            &session,
-            session_dir,
-            "cap-fin-fail",
-            &activities,
-            false,
-            0,
-        )
-        .await;
-        let started = {
-            let mut guard = state.lock().unwrap();
-            let active = guard.lifecycle.active_mut().unwrap();
-            active.repair.resolver = Some(deepgram_resolver(server_url));
-            active.repair.started
-        };
-        write_silent_chunk(chunks.join(format!("{started}-0-1000-0.mp3")));
-
-        crate::telemetry::set_crash_reporting_enabled(true);
-        let finished = async {
-            for event in [
-                SessionLifecycleEvent::Finalizing {
-                    session_id: session.0.to_string(),
-                },
-                SessionLifecycleEvent::Active {
-                    session_id: session.0.to_string(),
-                    requested_transcription_mode: TranscriptionMode::Live,
-                    current_transcription_mode: TranscriptionMode::Batch,
-                    error: Some(DegradedError::ConnectionTimeout),
-                },
-            ] {
-                handle_lifecycle(
-                    &runtime,
-                    &state,
-                    &meeting_router,
-                    &storage,
-                    event,
-                    Some("cap-fin-fail".into()),
-                )
-                .await
-                .unwrap();
-            }
-            handle_lifecycle(
-                &runtime,
-                &state,
-                &meeting_router,
-                &storage,
-                SessionLifecycleEvent::Inactive {
-                    session_id: session.0.to_string(),
-                    audio_path: None,
-                    error: None,
-                },
-                Some("cap-fin-fail".into()),
-            )
-            .await
-        }
-        .bind_hub(hub)
-        .await;
-        crate::telemetry::set_crash_reporting_enabled(false);
-        server_task.abort();
-        runtime.shutdown().await.unwrap();
-
-        assert!(finished.is_err());
-        let reports = std::mem::take(&mut *reports.lock().unwrap());
-        assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0].message.as_deref(), Some("transcription"));
-        assert_eq!(
-            reports[0].tags.get("error.code").map(String::as_str),
-            Some("provider_unavailable")
-        );
-    }
-
     #[test]
     fn a_batch_stopped_by_cancellation_is_a_cancellation_not_a_failure() {
         let cancelled = anlg_listener2_core::Error::from(
@@ -6060,90 +5777,6 @@ AudioOnlyLost + AudioBack -> AudioOnly { setup: Provider, lost: None }, repair c
         assert_eq!(*requested.lock().unwrap(), vec![ordinary_chunk]);
         assert!(audio_only_chunk.exists());
         runtime.shutdown().await.unwrap();
-    }
-
-    #[tokio::test]
-    #[allow(clippy::await_holding_lock)]
-    async fn a_failed_inherited_repair_sends_one_report_tagged_with_its_kind() {
-        use ::sentry::SentryFutureExt;
-
-        let _lock = CAPTURE_TEST_LOCK.lock().await;
-        let _consent = crate::telemetry::consent_test_guard();
-        let (reports, hub) = capture_sentry_reports();
-        let dir = tempfile::tempdir().unwrap();
-        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
-            database: dir.path().join("inherited-failure.sqlite"),
-        })
-        .unwrap();
-        ready.receive().await.unwrap();
-        let (server_url, server_task) = serve_unavailable_provider().await;
-
-        let storage: Arc<dyn StorageRuntime> = Arc::new(DirStorage(dir.path().to_path_buf()));
-        let activities = Activities::default();
-        let session = SessionId(format!("s-inh-fail-{}", uuid::Uuid::new_v4()).into());
-        let session_dir = session_directory(&storage.vault_base().unwrap(), &session).unwrap();
-        let chunks = session_dir.join("audio-recovery");
-        std::fs::create_dir_all(&chunks).unwrap();
-        let state = prepare_listening_state(
-            &runtime,
-            &session,
-            session_dir,
-            "cap-inh-fail",
-            &activities,
-            false,
-            0,
-        )
-        .await;
-        let target = |transcript: Arc<str>, started: u64| CaptureTarget {
-            transcript,
-            started: started as i64,
-            provider: "deepgram".into(),
-            model: "nova-3".into(),
-            memo: String::new(),
-            created_at: None,
-            owner_user_id: String::new(),
-            retained: false,
-            exact_chunk_stamp: true,
-            allow_legacy_pre_start: false,
-            audio_only: None,
-        };
-        let (repair, primary, earlier) = {
-            let mut guard = state.lock().unwrap();
-            let active = guard.lifecycle.active_mut().unwrap();
-            let earlier = active.repair.started - 60_000;
-            active.repair.resolver = Some(deepgram_resolver(server_url));
-            active.repair.earliest = earlier;
-            active.repair.inherited = vec![target(
-                format!("t-inherited-{}", uuid::Uuid::new_v4()).into(),
-                earlier,
-            )];
-            let primary = target(active.transcript.clone(), active.repair.started);
-            (active.repair.clone(), primary, earlier)
-        };
-        write_silent_chunk(chunks.join(format!("{earlier}-0-1000-0.mp3")));
-
-        crate::telemetry::set_crash_reporting_enabled(true);
-        repair_inherited_once(&runtime, &session, &repair, &primary)
-            .bind_hub(hub)
-            .await;
-        crate::telemetry::set_crash_reporting_enabled(false);
-        server_task.abort();
-        runtime.shutdown().await.unwrap();
-
-        let reports = std::mem::take(&mut *reports.lock().unwrap());
-        assert_eq!(reports.len(), 1);
-        assert_eq!(
-            reports[0]
-                .tags
-                .get("anarlog.error.stage")
-                .map(String::as_str),
-            Some("inherited_repair")
-        );
-        assert_eq!(reports[0].tags.get("anarlog.stt.provider.name"), None);
-        assert_eq!(
-            reports[0].tags.get("error.code").map(String::as_str),
-            Some("provider_unavailable")
-        );
     }
 
     #[tokio::test]
@@ -7406,26 +7039,11 @@ impl CaptureService {
 }
 
 fn report_start_failure(
-    stage: &'static str,
-    error_code: Option<&'static str>,
-    error: &ServiceError,
-    provider: Option<&str>,
+    _stage: &'static str,
+    _error_code: Option<&'static str>,
+    _error: &ServiceError,
+    _provider: Option<&str>,
 ) {
-    if matches!(error, ServiceError::Cancelled | ServiceError::Busy) {
-        return;
-    }
-    let properties = match error_code {
-        Some(error_code) => crate::telemetry::failure_code_properties(stage, error_code),
-        None => crate::telemetry::failure_properties(error, stage),
-    };
-    crate::telemetry::track("session_start_failed", &properties);
-    crate::telemetry::capture_operational_error(
-        "session_start",
-        Some(stage),
-        &error.to_string(),
-        provider,
-        None,
-    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7562,11 +7180,6 @@ async fn start(
     account_id: &str,
     extension_start: Option<&str>,
 ) -> Result<()> {
-    let requested = Instant::now();
-    shared
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .claim(&session)?;
     let outcome = async {
         let mut config = match resolver(session.clone()).await {
             Ok(config) => config,
@@ -7576,13 +7189,6 @@ async fn start(
             }
         };
         let stt_provider = config.provider.clone();
-        let stt_model = config.params.model.clone();
-        let transcription_mode = match (config.setup, config.params.transcription_mode) {
-            (Some(_), _) => "batch_only_setup_required",
-            (None, anlg_listener_core::TranscriptionMode::Live) => "live",
-            (None, anlg_listener_core::TranscriptionMode::Batch) => "batch",
-        };
-        let setup_reason = config.setup.map(crate::telemetry::setup_reason);
         if config.params.session_id != session.0.as_ref() {
             let error = ServiceError::Conflict;
             report_start_failure("capture_start", None, &error, Some(stt_provider.as_ref()));
@@ -7703,7 +7309,6 @@ async fn start(
             }
         };
         let started = prepared.started;
-        let has_calendar_event = prepared.has_calendar_event;
         let previous_marker = prepared.previous_marker;
         let preserve_existing_archive = prepared.preserve_existing_archive;
         config.params.capture_started_at_ms = Some(started);
@@ -7939,20 +7544,6 @@ async fn start(
                         }
                     });
                 }
-                let mut properties = vec![
-                    ("has_calendar_event", json!(has_calendar_event)),
-                    ("stt_provider", json!(stt_provider.as_str())),
-                    ("stt_model", json!(stt_model)),
-                    ("transcription_mode", json!(transcription_mode)),
-                    (
-                        "start_latency_ms",
-                        json!(requested.elapsed().as_millis() as u64),
-                    ),
-                ];
-                if let Some(setup_reason) = setup_reason {
-                    properties.push(("setup_reason", json!(setup_reason)));
-                }
-                crate::telemetry::track("session_started", &properties);
                 Ok(())
             }
             Err(anlg_listener_core::StartSessionError::CaptureEnded) => {
@@ -8541,96 +8132,9 @@ async fn handle_lifecycle(
 }
 
 fn emit_capture_finish_events(
-    snapshot: &FinishSnapshot,
-    error: Option<(&'static str, &str, Option<BatchFailureKind>)>,
+    _snapshot: &FinishSnapshot,
+    _error: Option<(&'static str, &str, Option<BatchFailureKind>)>,
 ) {
-    let batch = snapshot.transcription.batch();
-    let live = matches!(snapshot.transcription, Transcription::Live);
-    let provider = snapshot.provider.as_ref();
-    let latency_ms = json!(snapshot.stopped_at.elapsed().as_millis() as u64);
-    let coverage = crate::telemetry::coverage_properties(snapshot.repair.recovery.coverage());
-    crate::telemetry::track(
-        "session_completed",
-        &[
-            ("duration_seconds", json!(snapshot.duration_seconds)),
-            ("transcription_requested", json!(batch || live)),
-            ("completion_reason", json!("capture_stopped")),
-        ],
-    );
-    match error {
-        None => {
-            if batch {
-                crate::telemetry::track(
-                    "transcription_completed",
-                    &[
-                        &[
-                            ("mode", json!("batch")),
-                            ("provider", json!(provider)),
-                            ("transcription_latency_ms", latency_ms),
-                        ][..],
-                        &coverage,
-                    ]
-                    .concat(),
-                );
-            } else if live {
-                crate::telemetry::track(
-                    "transcription_completed",
-                    &[
-                        &[
-                            ("mode", json!("live")),
-                            ("transcription_latency_ms", latency_ms),
-                            (
-                                "first_transcript_latency_ms",
-                                json!(
-                                    snapshot
-                                        .first_transcript_latency
-                                        .map(|latency| latency.as_millis() as u64)
-                                ),
-                            ),
-                        ][..],
-                        &coverage,
-                    ]
-                    .concat(),
-                );
-            }
-        }
-        Some((stage, message, kind)) => {
-            let mode = if stage == "batch_repair" {
-                "post_capture"
-            } else if batch {
-                "batch"
-            } else {
-                "live"
-            };
-            let [failure_stage, error_code, retryable, attempt] = match kind {
-                Some(kind) => crate::telemetry::failure_code_properties(stage, kind.as_str()),
-                None => crate::telemetry::failure_properties_text(message, stage),
-            };
-            crate::telemetry::track(
-                "transcription_failed",
-                &[
-                    &[
-                        ("mode", json!(mode)),
-                        ("provider", json!(provider)),
-                        ("transcription_latency_ms", latency_ms),
-                        failure_stage,
-                        error_code,
-                        retryable,
-                        attempt,
-                    ][..],
-                    &coverage,
-                ]
-                .concat(),
-            );
-            crate::telemetry::capture_operational_error_with_code(
-                "transcription",
-                Some(stage),
-                message,
-                Some(provider),
-                kind.map(BatchFailureKind::as_str),
-            );
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9249,14 +8753,7 @@ async fn repair_inherited_once(
                     error: ServiceError::Cancelled,
                     ..
                 }) => return,
-                Err(TranscriptionError { error, kind }) => {
-                    crate::telemetry::capture_operational_error_with_code(
-                        "transcription",
-                        Some("inherited_repair"),
-                        &error.to_string(),
-                        None,
-                        kind.map(BatchFailureKind::as_str),
-                    );
+                Err(TranscriptionError { error: _, kind: _ }) => {
                     failed_targets.insert(target.transcript.clone());
                 }
             }

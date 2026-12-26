@@ -1189,9 +1189,16 @@ async fn recover_marker_row(
         .await
     }
     .await;
-    let retries_next_launch = match failed_kind
-        .filter(|kind: &BatchFailureKind| !crate::telemetry::is_retryable(kind.as_str()))
-    {
+    let retries_next_launch = match failed_kind.filter(|kind: &BatchFailureKind| {
+        !matches!(
+            kind,
+            BatchFailureKind::RateLimited
+                | BatchFailureKind::ProviderUnavailable
+                | BatchFailureKind::Network
+                | BatchFailureKind::Timeout
+                | BatchFailureKind::StreamInterrupted
+        )
+    }) {
         Some(kind) => !record_repair_failure(runtime, &session, &transcript, kind).await,
         None => true,
     };

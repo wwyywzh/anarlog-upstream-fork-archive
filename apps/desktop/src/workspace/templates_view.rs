@@ -15,16 +15,8 @@ use super::{
 };
 use crate::ui::a11y::Accessible;
 use crate::{
-    contracts::{LaneContext, ProductRoute},
+    contracts::LaneContext,
     editor::{EditorPane, comment_anchors::EditorExternalEvent},
-    product::{
-        account,
-        cloud::resources::ResourceKind,
-        sharing::{
-            resource_dialog::{ResourceDialogEvent, ResourceShareDialog},
-            shared_library::SharedLibrary,
-        },
-    },
     ui::{
         components::{BUTTON_HEIGHT, Button, ButtonVariant, floating},
         input::{InputEvent, TextInput},
@@ -37,7 +29,6 @@ const SAVE_FAILED: &str = "template-save-failed";
 
 pub enum TemplatesEvent {
     Back,
-    Product(ProductRoute),
     Navigate(super::navigation::Route),
 }
 
@@ -85,9 +76,6 @@ pub struct TemplatesView {
     form: Option<Form>,
     saves: u64,
     picker: Option<(Entity<IconPicker>, Subscription)>,
-    signed_in: bool,
-    sharing: Option<(Entity<ResourceShareDialog>, Subscription)>,
-    shared_library: Entity<SharedLibrary>,
     message: String,
     cancel: CancellationToken,
     focus: FocusHandle,
@@ -159,9 +147,6 @@ impl TemplatesView {
             }
             cx.notify();
         });
-        let shared_library = cx.new(|cx| {
-            SharedLibrary::new(runtime.clone(), ResourceKind::Template, search.clone(), cx)
-        });
         Self {
             runtime,
             library: Arc::default(),
@@ -173,9 +158,6 @@ impl TemplatesView {
             form: None,
             saves: 0,
             picker: None,
-            signed_in: false,
-            sharing: None,
-            shared_library,
             message: String::new(),
             auto: None,
             dragged_section: None,
@@ -183,11 +165,6 @@ impl TemplatesView {
             focus: cx.focus_handle(),
             _subscriptions: vec![subscription, locale_subscription],
         }
-    }
-
-    pub fn set_signed_in(&mut self, signed_in: bool, cx: &mut Context<Self>) {
-        self.signed_in = signed_in;
-        cx.notify();
     }
 
     pub fn activate(&mut self, cx: &mut Context<Self>) {
@@ -219,32 +196,6 @@ impl TemplatesView {
         self.message.clear();
         self.library = Arc::new(library);
         self.sync_form(cx);
-    }
-
-    fn share(&mut self, cx: &mut Context<Self>) {
-        let (source, title): (Arc<str>, Arc<str>) = match self.current() {
-            Selection::Mine(id) => {
-                let title = self
-                    .template(&id)
-                    .map(|template| template.title.trim().to_owned())
-                    .filter(|title| !title.is_empty())
-                    .unwrap_or_else(|| crate::i18n::t("Untitled template", cx).into());
-                (id.clone(), title.into())
-            }
-            Selection::Auto => ("auto".into(), "Auto".into()),
-        };
-        let runtime = self.runtime.clone();
-        let dialog = cx
-            .new(|cx| ResourceShareDialog::new(runtime, ResourceKind::Template, source, title, cx));
-        let subscription = cx.subscribe(&dialog, |this, _, event, cx| {
-            this.sharing = None;
-            if let ResourceDialogEvent::Navigate(route) = event {
-                cx.emit(TemplatesEvent::Navigate(route.clone()));
-            }
-            cx.notify();
-        });
-        self.sharing = Some((dialog, subscription));
-        cx.notify();
     }
 
     fn current(&self) -> Selection {
@@ -521,18 +472,6 @@ impl TemplatesView {
         cx.notify();
     }
 
-    fn notify_pro(&mut self, cx: &mut Context<Self>) {
-        let view = cx.entity().downgrade();
-        crate::product::account::plan_required_toast(
-            move |_, cx| {
-                let _ = view.update(cx, |_, cx| {
-                    cx.emit(TemplatesEvent::Product(ProductRoute::Billing))
-                });
-            },
-            cx,
-        );
-    }
-
     fn run<T: 'static>(
         &mut self,
         reply: desktop_runtime::Result<Reply<T>>,
@@ -566,22 +505,10 @@ impl TemplatesView {
     }
 
     fn create(&mut self, cx: &mut Context<Self>) {
-        if !account::is_pro(cx) {
-            self.notify_pro(cx);
-            return;
-        }
         let reply = templates::create(&self.runtime);
         self.run(
             reply,
             |this, id, cx| {
-                crate::telemetry::track(
-                    "template_created",
-                    &[
-                        ("entry_point", serde_json::json!("templates")),
-                        ("section_count", serde_json::json!(0)),
-                        ("target_count", serde_json::json!(0)),
-                    ],
-                );
                 this.select(Selection::Mine(id), cx);
             },
             cx,
@@ -591,30 +518,11 @@ impl TemplatesView {
     fn duplicate(&mut self, id: Arc<str>, cx: &mut Context<Self>) {
         self.menu = None;
         self.context = None;
-        if !account::is_pro(cx) {
-            self.notify_pro(cx);
-            return;
-        }
-        let (section_count, target_count) = self
-            .library
-            .templates
-            .iter()
-            .find(|template| template.id == id)
-            .map(|template| (template.sections.len(), template.targets.len()))
-            .unwrap_or((0, 0));
         self.flush(cx).detach();
         let reply = templates::duplicate(&self.runtime, id);
         self.run(
             reply,
             move |this, id, cx| {
-                crate::telemetry::track(
-                    "template_created",
-                    &[
-                        ("entry_point", serde_json::json!("templates")),
-                        ("section_count", serde_json::json!(section_count)),
-                        ("target_count", serde_json::json!(target_count)),
-                    ],
-                );
                 this.select(Selection::Mine(id), cx);
             },
             cx,
@@ -630,10 +538,6 @@ impl TemplatesView {
         self.run(
             reply,
             |this, (), cx| {
-                crate::telemetry::track(
-                    "template_deleted",
-                    &[("entry_point", serde_json::json!("templates"))],
-                );
                 this.selected = None;
                 this.sync_form(cx);
             },
@@ -671,10 +575,6 @@ impl TemplatesView {
     }
 
     fn save_auto_format(&mut self, source: String, cx: &mut Context<Self>) {
-        if !account::is_pro(cx) {
-            self.notify_pro(cx);
-            return;
-        }
         match templates::stored_format_for_locale(
             &source,
             Self::default_format(),
@@ -957,8 +857,7 @@ impl TemplatesView {
                                         self.list_item(item.clone(), item == current, colors, cx)
                                     }))
                                 }
-                            })
-                            .child(self.shared_library.clone()),
+                            }),
                     ),
             )
             .when_some(self.context.clone(), |view, (position, id)| {
@@ -1163,7 +1062,7 @@ impl TemplatesView {
         let is_default = self.library.default_id == id;
         let pinned = template.pinned;
         let rose: gpui::Hsla = rgb(0xf43f5e).into();
-        let sections_editable = account::is_pro(cx) && template.warnings.is_empty();
+        let sections_editable = template.warnings.is_empty();
         let actions_open = self.menu == Some(Menu::Actions);
         let (default_id, favorite_id) = (id.clone(), id.clone());
         div()
@@ -1225,11 +1124,6 @@ impl TemplatesView {
                         div()
                             .flex()
                             .items_center()
-                            .child(list::share_button("template-share", colors, cx).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.share(cx);
-                                }),
-                            ))
                             .child(
                                 Self::header_button(
                                     "template-default",
@@ -1350,30 +1244,8 @@ impl TemplatesView {
             .into_any_element()
     }
 
-    fn gate(&self, content: gpui::Div, cx: &mut Context<Self>) -> AnyElement {
-        if account::is_pro(cx) {
-            return content.into_any_element();
-        }
-        content
-            .relative()
-            .opacity(0.6)
-            .cursor_not_allowed()
-            .child(
-                div()
-                    .id("plan-gate")
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .cursor_not_allowed()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.notify_pro(cx);
-                        }),
-                    ),
-            )
-            .into_any_element()
+    fn gate(&self, content: gpui::Div, _cx: &mut Context<Self>) -> AnyElement {
+        content.into_any_element()
     }
 
     fn render_targets(&self, form: &Form, colors: Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -1924,16 +1796,6 @@ impl TemplatesView {
                                                         cx,
                                                     )),
                                             ),
-                                    )
-                                    .child(
-                                        Button::new("improve-format", ButtonVariant::Outline, &colors)
-.child(icon("MagicWand01Icon", 16., colors.foreground))
-.label(crate::i18n::t("Improve with examples", cx))
-.on_click(cx.listener(|this, _, _, cx| {
-if !account::is_pro(cx) {
-this.notify_pro(cx);
-}
-})),
                                     ),
                             )
                             .child(
@@ -2048,9 +1910,6 @@ impl Render for TemplatesView {
                         .text_color(colors.destructive)
                         .child(self.message.clone()),
                 )
-            })
-            .when_some(self.sharing.as_ref(), |view, (dialog, _)| {
-                view.child(list::modal(window, dialog.clone().into_any_element()))
             })
     }
 }
@@ -2364,21 +2223,6 @@ mod tests {
         let before = stored();
         let library = templates::decode_library(&sql(templates::LIBRARY_SQL, vec![]));
         cx.update(crate::ui::theme::UiFonts::init);
-        cx.update(|cx| {
-            use crate::product::account::{self, Account, Claims};
-            let claims = Claims {
-                entitlements: vec!["hyprnote_pro".into()],
-                subscription_status: Some("active".into()),
-                ..Claims::default()
-            };
-            account::set(
-                Account {
-                    claims: Some(claims),
-                    ..Account::default()
-                },
-                cx,
-            );
-        });
         let (view, cx) = cx.add_window_view(|_, cx| TemplatesView::new(runtime.clone(), cx));
         let draw = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -2469,37 +2313,6 @@ mod tests {
                 },
             ]
         );
-        block_on(runtime.shutdown()).unwrap();
-    }
-
-    #[gpui::test]
-    fn the_pro_notice_is_an_app_toast_whose_upgrade_opens_billing(cx: &mut gpui::TestAppContext) {
-        cx.executor().allow_parking();
-        let directory = tempfile::tempdir().unwrap();
-        let (runtime, ready) = RuntimeHandle::start(Profile {
-            database: directory.path().join("library.sqlite"),
-        })
-        .unwrap();
-        block_on(ready.receive()).unwrap();
-        let cx = cx.add_empty_window();
-        cx.update(|_, cx| crate::application::toasts::install(cx));
-        let view = cx.new(|cx| TemplatesView::new(runtime.clone(), cx));
-        let billing = std::rc::Rc::new(std::cell::Cell::new(false));
-        cx.update(|_, cx| {
-            let billing = billing.clone();
-            cx.subscribe(&view, move |_, event, _| {
-                if matches!(event, TemplatesEvent::Product(ProductRoute::Billing)) {
-                    billing.set(true);
-                }
-            })
-            .detach();
-        });
-        view.update(cx, |view, cx| view.notify_pro(cx));
-        assert!(cx.update(|_, cx| crate::application::toasts::is_showing("plan-required", cx)));
-        assert!(cx.update(|window, cx| {
-            crate::application::toasts::trigger_action("plan-required", window, cx)
-        }));
-        assert!(billing.get());
         block_on(runtime.shutdown()).unwrap();
     }
 }

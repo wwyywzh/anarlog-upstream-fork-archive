@@ -1,11 +1,6 @@
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
-use anlg_calendar::CalendarProviderType;
-use anlg_desktop_identity::{Channel, Locations, auth::AuthPaths};
-use desktop_runtime::{CancellationToken, Result, RuntimeHandle, ServiceError};
+use desktop_runtime::{Result, RuntimeHandle, ServiceError};
 use futures::{
     SinkExt,
     channel::{mpsc, oneshot},
@@ -15,25 +10,11 @@ use serde_json::json;
 
 use crate::{
     launch::Storage,
-    meeting::{
-        MeetingServices,
-        config::{CloudAccess, ProviderServices},
-    },
+    meeting::{MeetingServices, config::ProviderServices},
     platform::permissions::NativePermissions,
-    product::{
-        cloud::{
-            ChannelStore, CloudConfig, CloudServices, SecretNames,
-            auth::{KeyringStore, SecureStore, SessionStore, ShippingSession},
-            host::NativeHost,
-        },
-        local::{
-            HostEffects, LocalServices,
-            calendar::{AccessToken, CalendarAuth, CalendarService},
-            developers::DeveloperTools,
-            failure,
-            models::{EngineResources, ModelService},
-        },
-        services::{Mutation, Outcome, Panel, ProductServices, Request, Surface},
+    product::local::{
+        HostEffects, LocalServices, failure,
+        models::{EngineResources, ModelService},
     },
 };
 
@@ -146,61 +127,8 @@ impl HostEffects for Effects {
     }
 }
 
-#[derive(Clone)]
-pub struct CloudConnection {
-    pub service: Option<CloudServices>,
-    pub error: ServiceError,
-}
-
-impl CloudConnection {
-    fn configured(&self) -> Result<CloudServices> {
-        self.service.clone().ok_or_else(|| self.error.clone())
-    }
-}
-
-impl ProductServices for CloudConnection {
-    fn load(&self, surface: Surface, request: Request) -> BoxFuture<'static, Result<Panel>> {
-        let service = self.configured();
-        Box::pin(async move { service?.load(surface, request).await })
-    }
-    fn perform(
-        &self,
-        surface: Surface,
-        request: Request,
-        mutation: Mutation,
-    ) -> BoxFuture<'static, Result<Outcome>> {
-        let service = self.configured();
-        Box::pin(async move { service?.perform(surface, request, mutation).await })
-    }
-}
-
-impl CalendarAuth for CloudConnection {
-    fn token(&self, cancel: CancellationToken) -> BoxFuture<'static, Result<AccessToken>> {
-        let service = self.configured();
-        Box::pin(async move { service?.token(cancel).await })
-    }
-    fn connect(
-        &self,
-        provider: CalendarProviderType,
-        cancel: CancellationToken,
-    ) -> BoxFuture<'static, Result<()>> {
-        let service = self.configured();
-        Box::pin(async move { service?.connect(provider, cancel).await })
-    }
-    fn disconnect(
-        &self,
-        provider: CalendarProviderType,
-        connection: String,
-        cancel: CancellationToken,
-    ) -> BoxFuture<'static, Result<()>> {
-        let service = self.configured();
-        Box::pin(async move { service?.disconnect(provider, connection, cancel).await })
-    }
-}
-
 pub struct NativeServices {
     pub local: Arc<LocalServices>,
-    pub cloud: CloudConnection,
     pub providers: ProviderServices,
 }
 
@@ -209,47 +137,11 @@ impl NativeServices {
         runtime: RuntimeHandle,
         storage: Storage,
         effects: Arc<Effects>,
-        host: Arc<NativeHost>,
     ) -> Result<Self> {
-        let api = std::env::var("VITE_API_URL").unwrap_or_else(|_| "https://api.anarlog.so".into());
-        anlg_host::set_first_party_api(&api);
-        let cloud_config = config(&runtime, &storage, &api).await;
-        let shipping_store = storage.shipping_store();
         let profile = storage.root;
-        let (identifier, store): (&str, Arc<dyn SecureStore>) = match storage.channel {
-            Some(channel) => (
-                channel.identifier(),
-                Arc::new(ChannelStore::keyring(channel.identifier())),
-            ),
-            None => (
-                SANDBOX_IDENTIFIER,
-                Arc::new(KeyringStore::new("com.anarlog.gpui.sandbox.secure-store")),
-            ),
-        };
-        let cloud = match cloud_config.and_then(|config| {
-            let session = storage
-                .channel
-                .map(|channel| shipping_session(channel, &config));
-            Ok((config, session.transpose()?))
-        }) {
-            Ok((config, session)) => {
-                match CloudServices::with_session(runtime.clone(), config, store, session, host)
-                    .await
-                {
-                    Ok(service) => CloudConnection {
-                        service: Some(service),
-                        error: ServiceError::Closed,
-                    },
-                    Err(error) => CloudConnection {
-                        service: None,
-                        error,
-                    },
-                }
-            }
-            Err(error) => CloudConnection {
-                service: None,
-                error,
-            },
+        let identifier: &str = match storage.channel {
+            Some(channel) => channel.identifier(),
+            None => SANDBOX_IDENTIFIER,
         };
         let resources = crate::platform::package::Resources::current();
         let executable = |name| {
@@ -258,10 +150,6 @@ impl NativeServices {
                 .map(|resources| resources.executable(name))
                 .unwrap_or_default()
         };
-        let home = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
-            .ok_or_else(|| failure("No home directory configured"))?;
         let capture_effects = Arc::downgrade(&effects);
         let languages_runtime = runtime.clone();
         let models = Arc::new(
@@ -291,19 +179,14 @@ impl NativeServices {
         let model_service = models.clone();
         let on_device_runtime = runtime.clone();
         let on_device_models = models.clone();
-        let provider_cloud = cloud.clone();
         let antigravity = desktop_antigravity::Antigravity::new(
             profile.join("antigravity"),
             crate::platform::package::VERSION,
         );
         let providers = ProviderServices {
             runtime: runtime.clone(),
-            api_url: api.clone(),
-            cloud: Arc::new(move || {
-                let cloud = provider_cloud.configured();
-                Box::pin(async move { cloud?.provider_access().await })
-                    as BoxFuture<'static, Result<CloudAccess>>
-            }),
+            api_url: String::new(),
+            cloud: Arc::new(|| Box::pin(async { Err(failure("Cloud providers are disabled")) })),
             local: Arc::new(move |request| {
                 let models = model_service.clone();
                 let runtime = model_runtime.clone();
@@ -383,28 +266,14 @@ impl NativeServices {
             .await?;
         let local = Arc::new(LocalServices {
             runtime,
-            cloud: Arc::new(cloud.clone()),
             host: effects,
             permissions: NativePermissions::new(Arc::new(anlg_audio_actual::ActualAudio)),
             models,
-            calendar: CalendarService::new(api.into(), Arc::new(cloud.clone())),
-            developers: DeveloperTools {
-                bundled_cli: executable("anarlog-cli"),
-                home,
-                command_name: crate::platform::package::channel()
-                    .map_or("anarlog", anlg_desktop_identity::Channel::executable),
-                version: crate::platform::package::VERSION,
-            },
             storage_root: profile,
             database_dir: storage.database_dir.clone(),
             storage_pointer: storage.pointer,
-            shipping_store,
         });
-        Ok(Self {
-            local,
-            cloud,
-            providers,
-        })
+        Ok(Self { local, providers })
     }
 }
 
@@ -450,93 +319,4 @@ async fn on_device_status(
         stt_downloads,
         apple_foundation_unavailable,
     })
-}
-
-async fn config(runtime: &RuntimeHandle, storage: &Storage, api: &str) -> Result<CloudConfig> {
-    let supabase = std::env::var("VITE_SUPABASE_URL").or_else(|_| option_env!("VITE_SUPABASE_URL").map(str::to_owned).ok_or(std::env::VarError::NotPresent))
-        .map_err(|_| failure("Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY for native cloud sign-in, then restart"))?;
-    let anon_key = std::env::var("VITE_SUPABASE_ANON_KEY")
-        .or_else(|_| {
-            option_env!("VITE_SUPABASE_ANON_KEY")
-                .map(str::to_owned)
-                .ok_or(std::env::VarError::NotPresent)
-        })
-        .map_err(|_| {
-            failure("Set VITE_SUPABASE_ANON_KEY for native cloud sign-in, then restart")
-        })?;
-    let channel = storage.channel;
-    let profile = storage.root.clone();
-    let (fingerprint, device_name) = runtime
-        .service(move |_| async move {
-            tokio::task::spawn_blocking(move || {
-                let device_name = anlg_desktop_identity::device::device_name()
-                    .unwrap_or_else(|| "Anarlog native desktop".into());
-                if channel.is_some() {
-                    return Ok((anlg_desktop_identity::device::fingerprint(), device_name));
-                }
-                let path = profile.join("device-id");
-                if path.exists() {
-                    let id = std::fs::read_to_string(path).map_err(failure)?;
-                    return Ok((id, device_name));
-                }
-                let id = uuid::Uuid::new_v4().to_string();
-                anlg_storage::fs::atomic_write(&path, &id).map_err(failure)?;
-                Ok((id, device_name))
-            })
-            .await
-            .map_err(failure)?
-        })?
-        .receive()
-        .await?;
-    Ok(CloudConfig {
-        supabase: supabase.parse().map_err(failure)?,
-        api: api.parse().map_err(failure)?,
-        web: std::env::var("VITE_WEB_APP_URL")
-            .unwrap_or_else(|_| "https://anarlog.so".into())
-            .parse()
-            .map_err(failure)?,
-        anon_key,
-        callback: sign_in_callback(channel).parse().map_err(failure)?,
-        secrets: match channel {
-            Some(_) => SecretNames::Channel,
-            None => SecretNames::Sandbox(format!("gpui-{fingerprint}")),
-        },
-        device_fingerprint: fingerprint,
-        device_name,
-    })
-}
-
-fn sign_in_callback(channel: Option<Channel>) -> String {
-    let scheme = channel.map_or("anarlog-dev", |channel| channel.schemes()[0]);
-    format!("{scheme}://auth/callback")
-}
-
-fn shipping_session(channel: Channel, config: &CloudConfig) -> Result<Arc<dyn SessionStore>> {
-    let locations = Locations::resolve(channel.identifier())
-        .ok_or_else(|| failure("The application data directory is unavailable"))?;
-    let store = anlg_desktop_identity::session::SessionStore::for_platform(
-        AuthPaths::new(&locations),
-        channel.identifier(),
-    );
-    Ok(Arc::new(ShippingSession::new(store, &config.supabase)))
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn fingerprint_matches_the_shipping_toolchain() {
-        for (machine_uid, expected) in [
-            ("", "30406ea523c53def"),
-            ("00000000-0000-0000-0000-000000000000", "c104447f85eea341"),
-            ("6F8E2A0C-3B1D-4E5F-9A7B-1C2D3E4F5A6B", "5681594ddfa3a7"),
-            ("{6F8E2A0C-3B1D-4E5F-9A7B-1C2D3E4F5A6B}", "8136fff4c7357ff5"),
-            ("0123456789abcdef0123456789abcdef", "b7fc4b7cafcbcea0"),
-        ] {
-            assert_eq!(
-                anlg_desktop_identity::device::fingerprint_from(machine_uid),
-                expected,
-                "{machine_uid:?}"
-            );
-        }
-    }
 }

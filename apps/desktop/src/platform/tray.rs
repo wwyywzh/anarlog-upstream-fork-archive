@@ -1,7 +1,4 @@
-mod schedule;
-
 use std::{
-    borrow::Cow,
     cell::Cell,
     sync::{
         Arc,
@@ -10,8 +7,6 @@ use std::{
 };
 
 use desktop_runtime::{Result, ServiceError};
-
-pub use schedule::{ScheduleEvent, agenda_sections, menu_bar_title};
 
 const TRAY_ID: &str = "anlg-tray";
 
@@ -49,59 +44,19 @@ pub(crate) fn menu_event(event: tray_icon::menu::MenuEvent) {
 
 const QUIT_ID: &str = "anlg_tray_quit";
 
-const AGENDA_PREFIX: &str = "anlg_tray_agenda_";
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrayAction {
     Open,
     StartMeeting,
     Settings,
-    ToggleShowEvents,
-    CheckUpdate,
     Hide,
     Quit,
-    Agenda(Arc<str>),
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum UpdateMenu {
-    #[default]
-    CheckForUpdate,
-    Available(Arc<str>),
-    Downloading(Arc<str>, Option<u8>),
-    RestartToApply(Arc<str>),
-    Failed(Arc<str>, Arc<str>),
-}
-
-impl UpdateMenu {
-    pub fn label_for(&self, locale: &str) -> Cow<'static, str> {
-        let msgid = match self {
-            Self::CheckForUpdate | Self::Available(_) | Self::Failed(..) => "Check for Updates",
-            Self::Downloading(..) => "Downloading...",
-            Self::RestartToApply(_) => "Restart to Apply Update",
-        };
-        crate::i18n::t_for(locale, msgid)
-    }
-
-    pub fn enabled(&self) -> bool {
-        !matches!(self, Self::Downloading(..))
-    }
-
-    fn available(&self) -> bool {
-        matches!(
-            self,
-            Self::Available(_) | Self::Downloading(..) | Self::RestartToApply(_)
-        )
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TrayState {
     pub recording: bool,
     pub degraded: bool,
-    pub update: UpdateMenu,
-    pub show_events: bool,
-    pub schedule: Arc<[ScheduleEvent]>,
     pub recording_title: Option<Arc<str>>,
 }
 
@@ -109,7 +64,6 @@ pub struct TrayState {
 pub enum TrayIcon {
     Default,
     Degraded,
-    UpdateAvailable,
     Recording(usize),
 }
 
@@ -162,23 +116,7 @@ impl TrayModel {
 
     pub fn new_for_locale(state: &TrayState, now_ms: f64, locale: &str) -> Self {
         let tr = |msgid: &str| crate::i18n::t_for(locale, msgid);
-        let mut items = Vec::new();
-        for section in agenda_sections(&state.schedule, now_ms, state.show_events) {
-            items.push(TrayItem::Heading(tr(section.label).into_owned()));
-            items.extend(
-                section
-                    .events
-                    .into_iter()
-                    .map(|event| item(&format!("{AGENDA_PREFIX}{}", event.id), event.label, true)),
-            );
-        }
-        items.extend([
-            TrayItem::Check {
-                id: "anlg_tray_show_events".into(),
-                label: tr("Show events in menu bar").into_owned(),
-                checked: state.show_events,
-            },
-            TrayItem::Separator,
+        let items = vec![
             item("anlg_tray_open", tr("Open Anarlog"), true),
             item(
                 "anlg_tray_start",
@@ -188,35 +126,27 @@ impl TrayModel {
             item("anlg_tray_settings", tr("Settings"), true),
             TrayItem::Separator,
             item("anlg_tray_version", version_label(), false),
-            item(
-                "anlg_tray_check_update",
-                state.update.label_for(locale),
-                state.update.enabled(),
-            ),
             TrayItem::Separator,
             item("anlg_tray_hide", tr("Hide"), true),
             item("anlg_tray_quit", tr("Quit"), true),
-        ]);
+        ];
         let icon = if state.recording && !state.degraded {
             TrayIcon::Recording((now_ms / RECORDING_FRAME_MS) as usize % RECORDING_FRAMES.len())
-        } else if state.update.available() {
-            TrayIcon::UpdateAvailable
         } else if state.degraded {
             TrayIcon::Degraded
         } else {
             TrayIcon::Default
         };
-        Self {
-            items,
-            title: menu_bar_title(
-                &state.schedule,
-                now_ms,
-                state.show_events,
-                state.recording,
-                state.recording_title.as_deref(),
-            ),
-            icon,
-        }
+        let title = if state.recording {
+            state
+                .recording_title
+                .as_deref()
+                .filter(|title| !title.is_empty())
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        Self { items, title, icon }
     }
 }
 
@@ -231,15 +161,10 @@ pub fn action_for(model: &TrayModel, id: &str) -> Option<TrayAction> {
     if !enabled {
         return None;
     }
-    if let Some(event) = id.strip_prefix(AGENDA_PREFIX) {
-        return Some(TrayAction::Agenda(event.into()));
-    }
     Some(match id {
-        "anlg_tray_show_events" => TrayAction::ToggleShowEvents,
         "anlg_tray_open" => TrayAction::Open,
         "anlg_tray_start" => TrayAction::StartMeeting,
         "anlg_tray_settings" => TrayAction::Settings,
-        "anlg_tray_check_update" => TrayAction::CheckUpdate,
         "anlg_tray_hide" => TrayAction::Hide,
         QUIT_ID => TrayAction::Quit,
         _ => return None,
@@ -256,7 +181,6 @@ fn icon_bytes(icon: TrayIcon) -> &'static [u8] {
     match icon {
         TrayIcon::Default => include_bytes!("../../assets/tray/tray_default.png"),
         TrayIcon::Degraded => include_bytes!("../../assets/tray/tray_degraded.png"),
-        TrayIcon::UpdateAvailable => include_bytes!("../../assets/tray/tray_update.png"),
         TrayIcon::Recording(frame) => RECORDING_FRAMES[frame % RECORDING_FRAMES.len()],
     }
 }
@@ -345,7 +269,7 @@ fn native_menu(items: &[TrayItem]) -> Result<(tray_icon::menu::Menu, LiveMenu)> 
         let appended = match entry {
             TrayItem::Heading(label) => {
                 let item = MenuItem::with_id(
-                    format!("{AGENDA_PREFIX}section_{index}"),
+                    format!("anlg_tray_section_{index}"),
                     label,
                     false,
                     None,
@@ -624,11 +548,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tray_disables_start_while_recording_and_shows_the_recording_or_update_icon() {
-        let idle = TrayState {
-            show_events: true,
-            ..Default::default()
-        };
+    fn tray_disables_start_while_recording_and_shows_the_recording_icon() {
+        let idle = TrayState::default();
         let model = TrayModel::new(&idle, 0.);
         assert_eq!(model.icon, TrayIcon::Default);
         assert_eq!(
@@ -639,145 +560,11 @@ mod tests {
 
         let recording = TrayState {
             recording: true,
-            ..idle.clone()
+            ..idle
         };
         let model = TrayModel::new(&recording, 600.);
         assert_eq!(model.icon, TrayIcon::Recording(2));
         assert_eq!(action_for(&model, "anlg_tray_start"), None);
-
-        let degraded_update = TrayState {
-            degraded: true,
-            update: UpdateMenu::RestartToApply("1.2.3".into()),
-            ..recording
-        };
-        assert_eq!(
-            TrayModel::new(&degraded_update, 0.).icon,
-            TrayIcon::UpdateAvailable
-        );
-        let downloading = TrayState {
-            update: UpdateMenu::Downloading("1.2.3".into(), Some(40)),
-            ..idle.clone()
-        };
-        assert_eq!(
-            action_for(&TrayModel::new(&downloading, 0.), "anlg_tray_check_update"),
-            None
-        );
-        let failed = TrayState {
-            update: UpdateMenu::Failed("1.2.3".into(), "Failed to download update.".into()),
-            ..idle
-        };
-        let model = TrayModel::new(&failed, 0.);
-        assert_eq!(model.icon, TrayIcon::Default);
-        assert_eq!(
-            action_for(&model, "anlg_tray_check_update"),
-            Some(TrayAction::CheckUpdate)
-        );
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn the_built_tray_menu_follows_every_update_state_in_place() {
-        use tray_icon::menu::MenuItemKind;
-        fn row(menu: &tray_icon::menu::Menu) -> (String, bool) {
-            menu.items()
-                .into_iter()
-                .find_map(|item| match item {
-                    MenuItemKind::MenuItem(item) if item.id().0 == "anlg_tray_check_update" => {
-                        Some((item.text(), item.is_enabled()))
-                    }
-                    _ => None,
-                })
-                .expect("the tray has an update row")
-        }
-        let model = |update: UpdateMenu| {
-            TrayModel::new_for_locale(
-                &TrayState {
-                    update,
-                    ..Default::default()
-                },
-                0.,
-                "ko",
-            )
-        };
-        let (menu, mut live) = native_menu(&model(UpdateMenu::CheckForUpdate).items).unwrap();
-        for update in [
-            UpdateMenu::Available("2.0.20".into()),
-            UpdateMenu::Downloading("2.0.20".into(), None),
-            UpdateMenu::Downloading("2.0.20".into(), Some(40)),
-            UpdateMenu::RestartToApply("2.0.20".into()),
-            UpdateMenu::Failed("2.0.20".into(), "offline".into()),
-            UpdateMenu::CheckForUpdate,
-        ] {
-            assert!(live.refresh(&model(update.clone()).items), "{update:?}");
-            assert_eq!(
-                row(&menu),
-                (update.label_for("ko").into_owned(), update.enabled()),
-                "{update:?}"
-            );
-        }
-
-        let downloading = UpdateMenu::Downloading("2.0.20".into(), None);
-        let with_agenda = TrayModel::new_for_locale(
-            &TrayState {
-                update: downloading.clone(),
-                show_events: true,
-                schedule: Arc::from([ScheduleEvent {
-                    id: "event-1".into(),
-                    title: "Standup".into(),
-                    meeting_link: None,
-                    starts_at_ms: 60_000.,
-                    ends_at_ms: None,
-                    day_start_ms: 0.,
-                    previous_day_start_ms: -86_400_000.,
-                    time_label: "9:00 AM".into(),
-                }]),
-                ..Default::default()
-            },
-            0.,
-            "ko",
-        );
-        assert!(
-            !live.refresh(&with_agenda.items),
-            "new agenda rows need a rebuilt menu"
-        );
-        assert_eq!(
-            row(&menu),
-            (downloading.label_for("ko").into_owned(), false),
-            "the menu that is still attached keeps its update row current"
-        );
-    }
-
-    #[test]
-    fn agenda_items_open_their_event() {
-        let state = TrayState {
-            show_events: true,
-            schedule: Arc::from([ScheduleEvent {
-                id: "event-1".into(),
-                title: "Standup".into(),
-                meeting_link: None,
-                starts_at_ms: 60_000.,
-                ends_at_ms: None,
-                day_start_ms: 0.,
-                previous_day_start_ms: -86_400_000.,
-                time_label: "9:00 AM".into(),
-            }]),
-            ..Default::default()
-        };
-        let model = TrayModel::new(&state, 0.);
-        assert_eq!(
-            action_for(&model, "anlg_tray_agenda_event-1"),
-            Some(TrayAction::Agenda("event-1".into()))
-        );
-        assert_eq!(model.title.as_deref(), Some("Standup • in 1m"));
-        let hidden = TrayModel::new(
-            &TrayState {
-                show_events: false,
-                ..state
-            },
-            0.,
-        );
-        assert_eq!(action_for(&hidden, "anlg_tray_agenda_event-1"), None);
-        assert_eq!(hidden.title, None);
     }
 
     #[test]
@@ -797,28 +584,8 @@ mod tests {
     }
 
     #[test]
-    fn tray_and_update_menu_build_localized_labels_for_locale() {
-        let state = TrayState {
-            update: UpdateMenu::RestartToApply("2.0.4".into()),
-            ..Default::default()
-        };
-        assert_eq!(
-            UpdateMenu::CheckForUpdate.label_for("en"),
-            "Check for Updates"
-        );
-        assert_eq!(UpdateMenu::CheckForUpdate.label_for("ko"), "업데이트 확인");
-        assert_eq!(
-            UpdateMenu::Downloading("2.0.4".into(), Some(50)).label_for("ko"),
-            "다운로드 중..."
-        );
-        assert_eq!(
-            UpdateMenu::RestartToApply("2.0.4".into()).label_for("ko"),
-            "재시작하여 업데이트 적용"
-        );
-        assert_eq!(
-            UpdateMenu::CheckForUpdate.label_for("ja"),
-            "アップデートを確認"
-        );
+    fn tray_builds_localized_labels_for_locale() {
+        let state = TrayState::default();
         let en = TrayModel::new_for_locale(&state, 0., "en");
         let ko = TrayModel::new_for_locale(&state, 0., "ko");
         fn label<'a>(model: &'a TrayModel, target_id: &str) -> Option<&'a str> {
@@ -829,21 +596,9 @@ mod tests {
             })
         }
         assert_eq!(label(&en, "anlg_tray_settings"), Some("Settings"));
-        assert_eq!(
-            label(&en, "anlg_tray_check_update"),
-            Some("Restart to Apply Update")
-        );
         assert_eq!(label(&ko, "anlg_tray_settings"), Some("설정"));
-        assert_eq!(
-            label(&ko, "anlg_tray_show_events"),
-            Some("메뉴 막대에 일정 표시")
-        );
         assert_eq!(label(&ko, "anlg_tray_open"), Some("Anarlog 열기"));
         assert_eq!(label(&ko, "anlg_tray_start"), Some("새 회의 시작"));
-        assert_eq!(
-            label(&ko, "anlg_tray_check_update"),
-            Some("재시작하여 업데이트 적용")
-        );
         assert_eq!(label(&en, "anlg_tray_hide"), Some("Hide"));
         assert_eq!(label(&en, "anlg_tray_quit"), Some("Quit"));
         assert_eq!(action_for(&en, "anlg_tray_hide"), Some(TrayAction::Hide));
@@ -861,7 +616,6 @@ mod tests {
         let icons = [
             TrayIcon::Default,
             TrayIcon::Degraded,
-            TrayIcon::UpdateAvailable,
             TrayIcon::Recording(0),
             TrayIcon::Recording(1),
             TrayIcon::Recording(2),
@@ -882,7 +636,6 @@ mod tests {
             assert!(native_icon(icon).is_ok());
         }
         assert!(icon_as_template(TrayIcon::Default));
-        assert!(icon_as_template(TrayIcon::UpdateAvailable));
         assert!(icon_as_template(TrayIcon::Recording(0)));
         assert!(!icon_as_template(TrayIcon::Degraded));
     }

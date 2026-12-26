@@ -142,12 +142,6 @@ impl AssetSource for Assets {
         if let Some(bytes) = super::catalog_icons::load(path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
-        if let Some(bytes) = super::contacts::assets::load(path) {
-            return Ok(Some(Cow::Borrowed(bytes)));
-        }
-        if let Some(bytes) = super::automations::assets::load(path) {
-            return Ok(Some(Cow::Borrowed(bytes)));
-        }
         if let Some(bytes) = crate::chat::assets::load(path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
@@ -185,11 +179,6 @@ impl AssetSource for Assets {
         paths.extend(crate::editor::icons::paths().map(Into::into));
         paths.extend(crate::meeting::icons::paths().map(Into::into));
         paths.extend(super::catalog_icons::paths().map(Into::into));
-        paths.extend(
-            super::contacts::assets::ICONS
-                .iter()
-                .map(|(name, _)| format!("contacts/{name}.svg").into()),
-        );
         Ok(paths)
     }
 }

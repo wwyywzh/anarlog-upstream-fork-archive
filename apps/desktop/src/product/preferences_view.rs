@@ -30,12 +30,6 @@ use crate::ui::a11y::Accessible;
 
 pub(crate) const GENERAL_SETTINGS_KEYS: &[&str] = &[
     "autostart",
-    "automatic_updates",
-    "restart_for_updates",
-    "auto_join_scheduled_meetings",
-    "auto_start_scheduled_meetings",
-    "auto_pre_meeting_brief",
-    "auto_stop_meetings",
     "floating_bar_enabled",
     "show_app_in_dock",
     "show_tray_icon",
@@ -109,7 +103,6 @@ pub struct PreferencesView {
     pub(super) shortcut_query: String,
     pub(super) dictation_try: Entity<TextInput>,
     pub(super) dictation_copied: Option<SharedString>,
-    pub(super) ticket: super::ticket::Ticket,
     camera_state: Option<CameraWatermarkState>,
     camera_load: u64,
     camera_adding: bool,
@@ -118,9 +111,7 @@ pub struct PreferencesView {
 }
 
 impl EventEmitter<ServiceError> for PreferencesView {}
-impl EventEmitter<super::PlanRequired> for PreferencesView {}
 impl EventEmitter<super::OpenSettingsPage> for PreferencesView {}
-impl EventEmitter<super::RestartToUpdate> for PreferencesView {}
 
 impl PreferencesView {
     pub fn new(
@@ -139,7 +130,7 @@ impl PreferencesView {
         });
         let dictionary_subscription =
             cx.subscribe(&dictionary_input, |this, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Submitted) && super::account::is_pro(cx) {
+                if matches!(event, InputEvent::Submitted) {
                     this.add_dictionary_terms(cx);
                 }
             });
@@ -160,7 +151,6 @@ impl PreferencesView {
             .multiline()
             .rows(2, None)
         });
-        let (ticket, ticket_subscription) = super::ticket::Ticket::new(cx);
         let locale_subscription = cx.observe_global::<crate::i18n::LocaleState>(|this, cx| {
             let search_placeholder = crate::i18n::t("Search...", cx);
             this.menu_search
@@ -173,16 +163,13 @@ impl PreferencesView {
                 crate::i18n::t("Click here, then use your dictation shortcut.", cx);
             this.dictation_try
                 .update(cx, |input, _| input.set_placeholder(dictation_placeholder));
-            this.ticket.refresh_locale(cx);
             cx.notify();
         });
         let mut subscriptions = vec![
             subscription,
             dictionary_subscription,
             spoken_subscription,
-            ticket_subscription,
             locale_subscription,
-            cx.observe_global::<crate::contracts::ReadyUpdate>(|_, cx| cx.notify()),
         ];
         if let Some(status) = crate::dictation::DictationStatus::global(cx) {
             subscriptions.push(cx.observe(&status, |_, _, cx| cx.notify()));
@@ -224,7 +211,6 @@ impl PreferencesView {
             shortcut_query: String::new(),
             dictation_try,
             dictation_copied: None,
-            ticket,
             camera_state: None,
             camera_load: 0,
             camera_adding: false,
@@ -427,7 +413,6 @@ impl PreferencesView {
             self.desired.remove(&key);
             return;
         }
-        let previous_value = base.value.clone();
         let reply = settings::save(&self.runtime, key.clone(), base, value.clone());
         self.saving.insert(key.clone());
         cx.spawn(async move |this, cx| {
@@ -446,71 +431,9 @@ impl PreferencesView {
                         {
                             cx.emit(error);
                         }
-                        if key == "personalization_dictionary_terms" {
-                            let before = super::pages::stored_terms(
-                                previous_value.as_str().unwrap_or_default(),
-                            );
-                            let after = super::pages::stored_terms(
-                                setting.value.as_str().unwrap_or_default(),
-                            );
-                            if after.len() > before.len() {
-                                crate::telemetry::track(
-                                    "dictionary_updated",
-                                    &[
-                                        ("operation", serde_json::json!("added")),
-                                        ("term_count", serde_json::json!(after.len())),
-                                        (
-                                            "added_count",
-                                            serde_json::json!(after.len() - before.len()),
-                                        ),
-                                    ],
-                                );
-                            } else if after.len() < before.len() {
-                                crate::telemetry::track(
-                                    "dictionary_updated",
-                                    &[
-                                        ("operation", serde_json::json!("removed")),
-                                        ("term_count", serde_json::json!(after.len())),
-                                        (
-                                            "removed_count",
-                                            serde_json::json!(before.len() - after.len()),
-                                        ),
-                                    ],
-                                );
-                            } else if after != before {
-                                crate::telemetry::track(
-                                    "dictionary_updated",
-                                    &[
-                                        ("operation", serde_json::json!("edited")),
-                                        ("term_count", serde_json::json!(after.len())),
-                                        ("edited_count", serde_json::json!(1)),
-                                    ],
-                                );
-                            }
-                        }
                         this.confirmed.insert(key.clone(), setting.clone());
                         if let Some(snapshot) = &mut this.snapshot {
                             Arc::make_mut(snapshot).insert(key.clone(), setting);
-                        }
-                        if let Some(snapshot) = &this.snapshot {
-                            crate::telemetry::sync_settings_properties(snapshot);
-                            if GENERAL_SETTINGS_KEYS.contains(&key.as_str()) {
-                                let props: Vec<(&str, Value)> = GENERAL_SETTINGS_KEYS
-                                    .iter()
-                                    .map(|setting_key| {
-                                        let enabled = snapshot
-                                            .get(*setting_key)
-                                            .map(|entry| entry.value == Value::Bool(true))
-                                            .unwrap_or_else(|| {
-                                                settings::definition(setting_key).ok().is_some_and(
-                                                    |def| def.default == Value::Bool(true),
-                                                )
-                                            });
-                                        (*setting_key, serde_json::json!(enabled))
-                                    })
-                                    .collect();
-                                crate::telemetry::track("settings_changed", &props);
-                            }
                         }
                         if matches!(key.as_str(), "app_icon" | "theme") {
                             this.apply_dock_icon(cx);
@@ -581,9 +504,6 @@ impl PreferencesView {
         }
         if section == "dictation" {
             self.dictation_access_missing = missing_dictation_access();
-        }
-        if section == "todo" {
-            self.load_ticket(cx);
         }
         if matches!(section, "meetings" | "dictation") && self.section != section {
             self.load_microphones(cx);
@@ -1453,7 +1373,6 @@ impl Render for PreferencesView {
             "privacy" => self.privacy(window, cx),
             "dictation" => self.dictation(window, cx),
             "transcription" => self.vocabulary(window, cx),
-            "todo" => self.ticket(window, cx),
             _ => div().into_any_element(),
         };
         div()
@@ -1639,7 +1558,7 @@ mod tests {
         settle(cx, |cx| view.read_with(cx, |view, _| view.status.is_some()));
         let shown = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| window.draw(cx).clear(cx));
-            cx.debug_bounds("settings-whats-new").is_some()
+            cx.debug_bounds("general-settings").is_some()
         };
         assert!(!shown(cx));
         assert!(!view.read_with(cx, |view, _| view.loaded()));
@@ -2102,24 +2021,6 @@ mod tests {
         });
         settle(cx, |cx| {
             view.read_with(cx, |view, cx| !view.has_unsaved(cx))
-        });
-        cx.update(|cx| {
-            crate::product::account::set(
-                crate::product::account::Account {
-                    user: Some(crate::product::account::User {
-                        id: "user-1".into(),
-                        email: None,
-                        created_at: None,
-                    }),
-                    claims: Some(crate::product::account::Claims {
-                        entitlements: vec!["hyprnote_pro".into()],
-                        subscription_status: Some("active".into()),
-                        ..crate::product::account::Claims::default()
-                    }),
-                    ..crate::product::account::Account::default()
-                },
-                cx,
-            );
         });
         view.update(cx, |view, cx| {
             view.save_recording_shortcut("Control+Alt+Space".into(), cx)

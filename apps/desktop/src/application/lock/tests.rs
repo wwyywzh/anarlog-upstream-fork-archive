@@ -258,11 +258,6 @@ fn start_locked_app(cx: &mut TestAppContext) -> LockedAppFixture {
     block_on(
         runtime
             .submit(move |services| async move {
-                sqlx::query("INSERT INTO app_settings (id, value_json) VALUES (?, 'false')")
-                    .bind(crate::product::onboarding::NEEDED_KEY)
-                    .execute(services.db.pool())
-                    .await
-                    .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
                 sqlx::query(
                     "INSERT INTO app_settings (id, value_json) VALUES ('lock_app', 'true')
                      ON CONFLICT(id) DO UPDATE SET value_json = excluded.value_json",
