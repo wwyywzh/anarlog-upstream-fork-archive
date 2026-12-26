@@ -10,10 +10,6 @@ pub(crate) struct PollNextSample {
     pub(crate) did_pop_chunk: bool,
 }
 
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "windows", test)),
-    allow(dead_code)
-)]
 pub(crate) struct PollNextChunk {
     pub(crate) poll: Poll<Option<Vec<f32>>>,
     pub(crate) did_pop_chunk: bool,
@@ -79,10 +75,6 @@ where
         self.read_idx < self.read_len
     }
 
-    #[cfg_attr(
-        not(any(target_os = "linux", target_os = "windows", test)),
-        allow(dead_code)
-    )]
     fn clear_buffered(&mut self) {
         self.read_len = 0;
         self.read_idx = 0;
@@ -189,10 +181,6 @@ where
         }
     }
 
-    #[cfg_attr(
-        not(any(target_os = "linux", target_os = "windows", test)),
-        allow(dead_code)
-    )]
     pub(crate) fn poll_next_chunk(&mut self, cx: &mut Context<'_>) -> PollNextChunk {
         if self.read_idx < self.read_len {
             let chunk = self.read_buffer[self.read_idx..self.read_len].to_vec();

@@ -1,7 +1,6 @@
 mod async_ring;
 mod capture;
 mod mic;
-pub mod native_meeting;
 mod rt_ring;
 mod speaker;
 
@@ -12,8 +11,6 @@ pub use cpal;
 
 pub use anlg_audio::{AudioProvider, CaptureConfig, CaptureFrame, CaptureStream, Error};
 pub use anlg_audio_interface::AsyncSource;
-
-pub const TAP_DEVICE_NAME: &str = "anarlog-audio-tap";
 
 pub struct AudioOutput {}
 
@@ -117,15 +114,5 @@ impl AudioProvider for ActualAudio {
             .stream()
             .map_err(|error| Error::SpeakerStreamInitializationFailed(error.to_string()))?;
         Ok(())
-    }
-
-    fn meeting_engine(
-        &self,
-    ) -> Option<std::sync::Arc<dyn anlg_audio::meeting::MeetingCaptureEngine>> {
-        if cfg!(target_os = "macos") {
-            Some(native_meeting::shared_engine())
-        } else {
-            None
-        }
     }
 }

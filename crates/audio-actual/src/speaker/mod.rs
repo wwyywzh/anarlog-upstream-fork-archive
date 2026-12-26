@@ -1,36 +1,22 @@
 use anyhow::Result;
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, target_os = "windows"))]
 use futures_util::Stream;
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, target_os = "windows"))]
 use pin_project::pin_project;
 
 pub(super) const CHUNK_SIZE: usize = 256;
 pub(super) const BUFFER_SIZE: usize = CHUNK_SIZE * 256;
 
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(target_os = "macos")]
-type PlatformSpeakerInput = macos::SpeakerInput;
-
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
 type PlatformSpeakerInput = windows::SpeakerInput;
-#[cfg(all(target_os = "windows", not(test)))]
-type PlatformSpeakerStream = windows::SpeakerStream;
-
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "linux")]
-type PlatformSpeakerInput = linux::SpeakerInput;
-#[cfg(all(target_os = "linux", not(test)))]
-type PlatformSpeakerStream = linux::SpeakerStream;
 
 #[cfg(test)]
 mod mock;
 
-#[cfg(all(any(target_os = "windows", target_os = "linux"), not(test)))]
-type InnerStream = PlatformSpeakerStream;
+#[cfg(all(target_os = "windows", not(test)))]
+type InnerStream = windows::SpeakerStream;
 
 #[cfg(test)]
 type InnerStream = mock::MockInnerStream;
@@ -39,9 +25,6 @@ type InnerStream = mock::MockInnerStream;
 pub struct SpeakerInput {
     inner: PlatformSpeakerInput,
 }
-
-#[cfg(all(target_os = "macos", not(test)))]
-pub type SpeakerStream = macos::SpeakerStream;
 
 impl SpeakerInput {
     pub fn new() -> Result<Self> {
@@ -53,12 +36,7 @@ impl SpeakerInput {
         self.inner.sample_rate()
     }
 
-    #[cfg(all(target_os = "macos", not(test)))]
-    pub fn stream(self) -> Result<SpeakerStream> {
-        self.inner.stream()
-    }
-
-    #[cfg(all(not(target_os = "macos"), not(test)))]
+    #[cfg(all(target_os = "windows", not(test)))]
     pub fn stream(self) -> Result<SpeakerStream> {
         let inner = self.inner.stream()?;
         let initial_rate = inner.sample_rate();
@@ -83,7 +61,7 @@ impl SpeakerInput {
 }
 
 // https://github.com/floneum/floneum/blob/50afe10/interfaces/kalosm-sound/src/source/mic.rs#L140
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, target_os = "windows"))]
 #[pin_project]
 pub struct SpeakerStream {
     #[pin]
@@ -114,7 +92,7 @@ impl SpeakerStream {
     }
 }
 
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, target_os = "windows"))]
 impl Stream for SpeakerStream {
     type Item = f32;
 
@@ -149,7 +127,7 @@ impl Stream for SpeakerStream {
     }
 }
 
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, target_os = "windows"))]
 impl anlg_audio_interface::AsyncSource for SpeakerStream {
     fn as_stream(&mut self) -> impl Stream<Item = f32> + '_ {
         self
