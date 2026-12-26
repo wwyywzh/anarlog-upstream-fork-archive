@@ -79,10 +79,6 @@ pub(crate) fn name_identifies_speaker(name: &str) -> bool {
             && !NOT_SPEAKER_WORDS.iter().any(|word| name.contains(word)))
 }
 
-pub(crate) fn bluetooth_output_is_headphone(name: &str, advertises_headphones: bool) -> bool {
-    !name_identifies_speaker(name) && (advertises_headphones || !name_suggests_speaker(name))
-}
-
 pub(crate) fn name_suggests_non_microphone(name: &str) -> bool {
     const NON_MIC_MARKERS: &[&str] = &[
         "line in",
@@ -105,13 +101,6 @@ pub(crate) fn name_suggests_non_microphone(name: &str) -> bool {
 
 pub(crate) fn name_suggests_microphone(name: &str) -> bool {
     name.to_lowercase().contains("mic")
-}
-
-pub(crate) fn name_suggests_hands_free(name: &str) -> bool {
-    let name_lower = name.to_lowercase();
-    name_lower.contains("hands-free")
-        || name_lower.contains("handsfree")
-        || name_lower.contains("hands free")
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,8 +143,7 @@ impl AudioDevice {
 #[cfg(test)]
 mod tests {
     use super::{
-        bluetooth_output_is_headphone, name_suggests_hands_free, name_suggests_microphone,
-        name_suggests_non_microphone, name_suggests_speaker,
+        name_suggests_microphone, name_suggests_non_microphone, name_suggests_speaker,
     };
 
     #[test]
@@ -209,59 +197,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn identified_bluetooth_speakers_ignore_an_advertised_headphone_type() {
-        for advertises_headphones in [true, false] {
-            for name in [
-                "EDIFIER R1280DBs",
-                "Edifier R1280DBS",
-                "Living Room Speaker",
-            ] {
-                assert!(
-                    !bluetooth_output_is_headphone(name, advertises_headphones),
-                    "{name}"
-                );
-            }
-            for name in [
-                "EDIFIER W820NB",
-                "EDIFIER R1280DBs Headphones",
-                "AirPods Pro",
-                "WH-1000XM5",
-                "Bluetooth Audio",
-            ] {
-                assert!(
-                    bluetooth_output_is_headphone(name, advertises_headphones),
-                    "{name}"
-                );
-            }
-        }
-        for name in [
-            "Sonos Ace",
-            "Bose SoundLink Around-Ear",
-            "Speaker's AirPods",
-            "Speaker\u{2019}s WH-1000XM5",
-        ] {
-            assert!(bluetooth_output_is_headphone(name, true), "{name}");
-        }
-    }
-
-    #[test]
-    fn hands_free_capture_names_are_recognized() {
-        for name in [
-            "AirPods Hands-Free",
-            "AirPods Handsfree",
-            "WH-1000XM5 Hands Free",
-            "Headset (Jabra Elite 85t Hands-Free AG Audio)",
-        ] {
-            assert!(name_suggests_hands_free(name), "{name}");
-        }
-        for name in [
-            "AirPods",
-            "AirPods Pro",
-            "WH-1000XM5",
-            "MacBook Pro Microphone",
-        ] {
-            assert!(!name_suggests_hands_free(name), "{name}");
-        }
-    }
 }

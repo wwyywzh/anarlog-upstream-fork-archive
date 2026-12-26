@@ -228,27 +228,18 @@ impl Drop for StartupPermit {
     }
 }
 
-struct CaptureDevice<D, A> {
+struct CaptureDevice<D> {
     handles: D,
-    bluetooth: Option<A>,
 }
 
-impl<D, A> CaptureDevice<D, A> {
-    fn new(
-        handles: D,
-        opened_name: &str,
-        default_name: Option<&str>,
-        bluetooth: Option<(Option<String>, A)>,
-    ) -> Self {
-        let bluetooth = bluetooth.and_then(|(prepared_name, activation)| {
-            (prepared_name.as_deref().or(default_name) == Some(opened_name)).then_some(activation)
-        });
-        Self { handles, bluetooth }
+impl<D> CaptureDevice<D> {
+    fn new(handles: D) -> Self {
+        Self { handles }
     }
 }
 
 pub struct MicInput {
-    capture: CaptureDevice<CpalHandles, Arc<anlg_audio_device::BluetoothInputActivation>>,
+    capture: CaptureDevice<CpalHandles>,
     config: cpal::SupportedStreamConfig,
 }
 
@@ -344,18 +335,6 @@ impl MicInput {
     }
 
     fn new_locked(device_name: Option<String>, excluded: &[String]) -> Result<Self, crate::Error> {
-        let bluetooth = device_name
-            .as_deref()
-            .filter(|name| !name.is_empty())
-            .map(str::to_string)
-            .or_else(anlg_audio_device::default_input_device_name)
-            .and_then(|name| anlg_audio_device::prepare_bluetooth_input_for_capture(&name))
-            .map(Arc::new);
-        let preferred = match bluetooth.as_ref() {
-            Some(activation) => activation.name.clone(),
-            None => device_name,
-        };
-
         let host = cpal::default_host();
 
         let get_device_name = |d: &cpal::Device| {
@@ -379,7 +358,7 @@ impl MicInput {
             name
         });
         let ranked =
-            rank_input_devices(preferred.as_deref(), default_name.as_deref(), &listed_names);
+            rank_input_devices(device_name.as_deref(), default_name.as_deref(), &listed_names);
 
         let opened = if ranked.is_empty() {
             None
@@ -444,12 +423,7 @@ impl MicInput {
 
         match opened {
             Some((device, config, name)) => {
-                let capture = CaptureDevice::new(
-                    CpalHandles::new(host, device),
-                    &name,
-                    default_name.as_deref(),
-                    bluetooth.map(|activation| (activation.name.clone(), activation)),
-                );
+                let capture = CaptureDevice::new(CpalHandles::new(host, device));
                 tracing::info!(
                     anarlog.audio.sample_rate_hz = ?config.sample_rate(),
                     device_name = name,
@@ -646,7 +620,6 @@ impl MicInput {
         Ok(MicStream {
             drop_tx,
             config: self.config.clone(),
-            _bluetooth: self.capture.bluetooth.clone(),
             reader: RingbufAsyncReader::new(
                 consumer,
                 waker,
@@ -662,7 +635,6 @@ impl MicInput {
 pub struct MicStream {
     drop_tx: std::sync::mpsc::Sender<()>,
     config: cpal::SupportedStreamConfig,
-    _bluetooth: Option<Arc<anlg_audio_device::BluetoothInputActivation>>,
     reader: RingbufAsyncReader<HeapCons<f32>>,
 }
 
@@ -697,33 +669,6 @@ impl AsyncSource for MicStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn capture_keeps_default_handoff_active_until_the_last_stream_stops() {
-        struct RestoreInput(Arc<std::sync::atomic::AtomicUsize>);
-        impl Drop for RestoreInput {
-            fn drop(&mut self) {
-                self.0.store(0, Ordering::SeqCst);
-            }
-        }
-
-        for prepared_name in [None, Some("AirPods Hands-Free".to_string())] {
-            let default = Arc::new(std::sync::atomic::AtomicUsize::new(1));
-            let activation = Arc::new(RestoreInput(default.clone()));
-            let capture = CaptureDevice::new(
-                (),
-                "AirPods Hands-Free",
-                Some("AirPods Hands-Free"),
-                Some((prepared_name, activation)),
-            );
-            assert_eq!(default.load(Ordering::SeqCst), 1);
-            let stream = capture.bluetooth.clone();
-            drop(capture);
-            assert_eq!(default.load(Ordering::SeqCst), 1);
-            drop(stream);
-            assert_eq!(default.load(Ordering::SeqCst), 0);
-        }
-    }
 
     type RankInputDevicesCase<'a> = (
         &'a str,

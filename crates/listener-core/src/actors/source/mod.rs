@@ -131,8 +131,6 @@ pub struct SourceState {
 pub struct SourceActor;
 
 const MAX_CAPTURE_FRAMES_PER_TICK: usize = 4;
-const OUTPUT_ROUTING_POLL_INTERVAL: Duration = Duration::from_secs(2);
-const POLLS_OUTPUT_ROUTING: bool = cfg!(target_os = "macos");
 
 struct DeviceChangeWatcher {
     _handle: DeviceMonitorHandle,
@@ -140,11 +138,10 @@ struct DeviceChangeWatcher {
 }
 
 impl DeviceChangeWatcher {
-    fn spawn(actor: ActorRef<SourceMsg>, headphone_output: bool) -> Self {
+    fn spawn(actor: ActorRef<SourceMsg>) -> Self {
         let (event_tx, event_rx) = mpsc::sync_channel(1);
         let handle = DeviceSwitchMonitor::spawn_debounced_bounded(event_tx);
-        let routing = POLLS_OUTPUT_ROUTING.then(|| OutputRoutingTracker::new(headphone_output));
-        let thread = std::thread::spawn(move || Self::event_loop(event_rx, actor, routing));
+        let thread = std::thread::spawn(move || Self::event_loop(event_rx, actor));
 
         Self {
             _handle: handle,
@@ -152,28 +149,10 @@ impl DeviceChangeWatcher {
         }
     }
 
-    fn event_loop(
-        event_rx: Receiver<DeviceSwitch>,
-        actor: ActorRef<SourceMsg>,
-        mut routing: Option<OutputRoutingTracker>,
-    ) {
+    fn event_loop(event_rx: Receiver<DeviceSwitch>, actor: ActorRef<SourceMsg>) {
         loop {
-            let event = match routing {
-                Some(_) => event_rx.recv_timeout(OUTPUT_ROUTING_POLL_INTERVAL),
-                None => event_rx
-                    .recv()
-                    .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
-            };
-            match event {
+            match event_rx.recv() {
                 Ok(DeviceSwitch::DeviceListChanged) => {}
-                Ok(event)
-                    if !device_switch_updates_capture(
-                        &event,
-                        anlg_audio_device::bluetooth_input_owns_system_defaults(),
-                    ) =>
-                {
-                    tracing::info!(?event, "device_switch_ignored_bluetooth_handoff");
-                }
                 Ok(DeviceSwitch::DefaultInputChanged) => {
                     tracing::info!("default_input_changed_retrying_microphone");
                     let _ = actor.cast(SourceMsg::InputChanged);
@@ -182,27 +161,7 @@ impl DeviceChangeWatcher {
                     tracing::info!("default_output_changed_retrying_speaker");
                     let _ = actor.cast(SourceMsg::OutputChanged);
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let Some(routing) = routing.as_mut() else {
-                        continue;
-                    };
-                    let observed = headphone_only_output();
-                    if routing.observe(observed) {
-                        if anlg_audio_device::bluetooth_input_owns_system_defaults() {
-                            tracing::info!(
-                                headphone_output = observed,
-                                "output_routing_ignored_bluetooth_handoff"
-                            );
-                            continue;
-                        }
-                        tracing::info!(
-                            headphone_output = observed,
-                            "output_routing_changed_retrying_speaker"
-                        );
-                        let _ = actor.cast(SourceMsg::OutputChanged);
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(_) => break,
             }
         }
     }
@@ -216,43 +175,6 @@ pub(crate) fn mic_isolated(mic_device: &Option<String>, audio: &dyn AudioProvide
     let mic_swapped =
         mic_device.is_none() && stream::active_mic_device(mic_device.clone(), audio).is_some();
     headphone_only_output() && !mic_swapped
-}
-
-fn device_switch_updates_capture(event: &DeviceSwitch, bluetooth_owns_defaults: bool) -> bool {
-    match event {
-        DeviceSwitch::DeviceListChanged => false,
-        DeviceSwitch::DefaultInputChanged | DeviceSwitch::DefaultOutputChanged { .. } => {
-            !bluetooth_owns_defaults
-        }
-    }
-}
-
-struct OutputRoutingTracker {
-    expected: bool,
-    pending: Option<bool>,
-}
-
-impl OutputRoutingTracker {
-    fn new(expected: bool) -> Self {
-        Self {
-            expected,
-            pending: None,
-        }
-    }
-
-    fn observe(&mut self, observed: bool) -> bool {
-        if observed == self.expected {
-            self.pending = None;
-            return false;
-        }
-        if self.pending == Some(observed) {
-            self.expected = observed;
-            self.pending = None;
-            return true;
-        }
-        self.pending = Some(observed);
-        false
-    }
 }
 
 fn capturing_mic_device(st: &SourceState) -> Option<String> {
@@ -377,11 +299,8 @@ impl Actor for SourceActor {
                 recorder: args.recorder,
             };
 
-            let capture = start_source_loop(&myself, &mut st).await?;
-            st._device_watcher = Some(DeviceChangeWatcher::spawn(
-                myself.clone(),
-                capture.headphone_output,
-            ));
+            start_source_loop(&myself, &mut st).await?;
+            st._device_watcher = Some(DeviceChangeWatcher::spawn(myself.clone()));
             Ok(st)
         }
         .instrument(span)
@@ -1049,55 +968,6 @@ mod tests {
         }
         actor.stop(None);
         handle.await.unwrap();
-    }
-
-    #[test]
-    fn bluetooth_handoff_device_switches_do_not_interrupt_capture() {
-        assert!(device_switch_updates_capture(
-            &DeviceSwitch::DefaultInputChanged,
-            false
-        ));
-        assert!(device_switch_updates_capture(
-            &DeviceSwitch::DefaultOutputChanged {
-                headphone: Some(true)
-            },
-            false
-        ));
-        assert!(!device_switch_updates_capture(
-            &DeviceSwitch::DefaultInputChanged,
-            true
-        ));
-        assert!(!device_switch_updates_capture(
-            &DeviceSwitch::DefaultOutputChanged {
-                headphone: Some(true)
-            },
-            true
-        ));
-        assert!(!device_switch_updates_capture(
-            &DeviceSwitch::DeviceListChanged,
-            false
-        ));
-    }
-
-    #[test]
-    fn output_routing_changes_are_debounced_across_two_polls() {
-        let mut tracker = OutputRoutingTracker::new(true);
-
-        assert!(!tracker.observe(true));
-        assert!(!tracker.observe(false));
-        assert!(tracker.observe(false));
-
-        let mut tracker = OutputRoutingTracker::new(true);
-        assert!(!tracker.observe(false));
-        assert!(!tracker.observe(true));
-        assert!(!tracker.observe(false));
-
-        let mut tracker = OutputRoutingTracker::new(true);
-        assert!(!tracker.observe(false));
-        assert!(tracker.observe(false));
-        assert!(!tracker.observe(false));
-        assert!(!tracker.observe(true));
-        assert!(tracker.observe(true));
     }
 
     #[tokio::test]

@@ -66,7 +66,7 @@ fn resolve_capture_settings(
     }
 }
 
-const SWAPS_BLUETOOTH_DEFAULT_MIC: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+const SWAPS_BLUETOOTH_DEFAULT_MIC: bool = cfg!(target_os = "windows");
 
 pub fn active_mic_device(explicit: Option<String>, audio: &dyn AudioProvider) -> Option<String> {
     if explicit.is_some() || !SWAPS_BLUETOOTH_DEFAULT_MIC {
