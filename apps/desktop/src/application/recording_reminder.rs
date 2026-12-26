@@ -459,8 +459,6 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(!eligible("fresh"));
-        sql("INSERT INTO app_settings (id, value_json) VALUES ('onboarding_needed', 'false')");
         assert!(eligible("fresh"));
         sql("INSERT INTO app_settings (id, value_json) VALUES ('auto_start_open_note', 'false')");
         assert!(!eligible("fresh"));

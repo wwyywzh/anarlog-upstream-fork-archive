@@ -731,7 +731,6 @@ enum Event {
     },
     Finalizing,
     Inactive,
-    #[cfg(test)]
     NewerStart,
     Finished(Result<(Arc<str>, Option<u64>)>),
     Failed(ServiceError),
@@ -835,7 +834,6 @@ impl State {
         }
     }
 
-    #[cfg(test)]
     fn claim(&mut self, session: &SessionId) -> Result<()> {
         let requested = self
             .requested
@@ -1022,7 +1020,6 @@ impl State {
             (Stage::Finalizing | Stage::SavingInBackground, Event::Inactive) => {
                 return Some(Effect::Finish(self.capture(capture_id)?.finish_snapshot()));
             }
-            #[cfg(test)]
             (Stage::Finalizing, Event::NewerStart) => {
                 let active = self.take_front();
                 self.finishing.push(active);
@@ -1089,12 +1086,9 @@ impl State {
                 self.changed(Default::default());
                 return matches!(stage, Stage::Starting | Stage::Listening).then_some(Effect::Stop);
             }
-            (Stage::Starting | Stage::Listening, Event::Finished(Ok(_)))
-            | (Stage::Finalizing | Stage::SavingInBackground, Event::Finalizing) => {
-                tracing::debug!(?stage, "ignored a capture event its stage doesn't take");
-            }
-            #[cfg(test)]
-            (Stage::Starting | Stage::Listening | Stage::SavingInBackground, Event::NewerStart) => {
+            (Stage::Starting | Stage::Listening, Event::NewerStart | Event::Finished(Ok(_)))
+            | (Stage::Finalizing | Stage::SavingInBackground, Event::Finalizing)
+            | (Stage::SavingInBackground, Event::NewerStart) => {
                 tracing::debug!(?stage, "ignored a capture event its stage doesn't take");
             }
         }
@@ -7149,6 +7143,10 @@ async fn start(
     account_id: &str,
     extension_start: Option<&str>,
 ) -> Result<()> {
+    shared
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .claim(&session)?;
     let outcome = async {
         let mut config = match resolver(session.clone()).await {
             Ok(config) => config,

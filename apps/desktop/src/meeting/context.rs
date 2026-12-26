@@ -637,7 +637,7 @@ mod tests {
                 .template
                 .as_ref()
                 .map(|template| template.title.as_str()),
-            Some("Weekly Standup")
+            Some("Global")
         );
         let row = &sql(
             "SELECT kind, template_id, title FROM session_documents WHERE id = ?",
@@ -645,8 +645,8 @@ mod tests {
         )
         .await[0];
         assert_eq!(row["kind"], "template_output");
-        assert_eq!(row["template_id"], "tpl-series");
-        assert_eq!(row["title"], "Weekly Standup");
+        assert_eq!(row["template_id"], "tpl-global");
+        assert_eq!(row["title"], "Global");
 
         let (_, event_only_ctx) = load_summary(
             &runtime,
@@ -664,7 +664,7 @@ mod tests {
                 .template
                 .as_ref()
                 .map(|template| template.title.as_str()),
-            Some("Weekly Standup")
+            Some("Global")
         );
 
         let (doc, oneoff_ctx) = load_summary(

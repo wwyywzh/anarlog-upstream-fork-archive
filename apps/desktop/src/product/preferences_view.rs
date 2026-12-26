@@ -1984,7 +1984,7 @@ mod tests {
         });
 
         view.update(cx, |view, cx| {
-            view.set("dictation_enabled", Value::Bool(true), cx);
+            view.set("dictation_enabled", Value::Bool(false), cx);
             view.set(
                 "dictation_shortcut",
                 Value::String("Control+Alt+Space".into()),
@@ -2007,6 +2007,12 @@ mod tests {
 
         view.update(cx, |view, cx| {
             view.save_recording_shortcut("Control+Alt+KeyR".into(), cx)
+        });
+        settle(cx, |cx| {
+            view.read_with(cx, |view, cx| !view.has_unsaved(cx))
+        });
+        view.update(cx, |view, cx| {
+            view.set("dictation_enabled", Value::Bool(true), cx);
         });
         settle(cx, |cx| {
             view.read_with(cx, |view, cx| !view.has_unsaved(cx))

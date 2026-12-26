@@ -296,11 +296,10 @@ impl PreferencesView {
             about.extend(self.menu_items(&colors, cx));
         }
         page(32.)
-            .child(controls::settings_group(
-                "general-settings",
-                system,
-                &colors,
-            ))
+            .child(
+                controls::settings_group("general-settings", system, &colors)
+                    .debug_selector(|| "general-settings".into()),
+            )
             .child(
                 div()
                     .child(section_title(i18n::t_resolved("Language & Region", cx)).mb_4())

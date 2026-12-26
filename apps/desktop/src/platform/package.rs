@@ -234,6 +234,7 @@ mod tests {
 
     #[test]
     fn the_bundlers_marker_is_in_the_binary_once_and_reads_as_its_package() {
+        let _ = std::hint::black_box(bundle_type());
         let marker = format!("{BUNDLE_TYPE_PREFIX}UNK");
         let binary = std::fs::read(std::env::current_exe().unwrap()).unwrap();
         let copies = regex::bytes::Regex::new(&regex::escape(&marker))

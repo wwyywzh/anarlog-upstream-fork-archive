@@ -996,7 +996,7 @@ fn a_folder_rename_that_fails_before_its_transaction_leaves_the_files_in_place()
             .unwrap();
         execute(
             &runtime,
-            "ALTER TABLE app_settings RENAME TO app_settings_hidden",
+            "ALTER TABLE folder_attachments RENAME TO folder_attachments_hidden",
             vec![],
         )
         .await;

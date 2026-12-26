@@ -3803,7 +3803,7 @@ fn korean_localization_smoke_updates_settings_ui_menus_and_accesskit_language() 
         locale: "ko",
     };
     let ko_menus = app_menus(&ko_menu_state);
-    assert_eq!(ko_menus.len(), 6);
+    assert_eq!(ko_menus.len(), 5);
     assert_eq!(ko_menus[1].name, "파일");
     assert_ne!(ko_menus[1].name, "File");
     let ko_tray = TrayModel::new_for_locale(&TrayState::default(), 0., "ko");

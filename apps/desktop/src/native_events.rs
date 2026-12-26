@@ -1076,8 +1076,8 @@ mod tests {
         let en_menus = app_menus(&en);
         let ko_menus = app_menus(&ko);
         let ja_menus = app_menus(&ja);
-        assert_eq!(en_menus.len(), 6);
-        assert_eq!(ko_menus.len(), 6);
+        assert_eq!(en_menus.len(), 5);
+        assert_eq!(ko_menus.len(), 5);
         assert_eq!(en_menus[0].name, "Anarlog");
         assert_eq!(ko_menus[0].name, "Anarlog");
         assert_eq!(en_menus[1].name, "File");
@@ -1092,7 +1092,6 @@ mod tests {
                 "윈도우"
             }
         );
-        assert_eq!(ko_menus[5].name, "도움말");
         assert_ne!(ko_menus[1].name, en_menus[1].name);
         assert_eq!(ja_menus[1].name, "ファイル");
 

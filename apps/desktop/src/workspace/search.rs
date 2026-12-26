@@ -278,9 +278,9 @@ pub fn rows_for_locale(
     let matches = |note: &&Note| {
         empty
             || if note.title.is_empty() {
-                untitled.contains(&lower) || "untitled".contains(&lower)
+                untitled.contains(&trimmed) || "untitled".contains(&trimmed)
             } else {
-                note.title.to_lowercase().contains(&lower)
+                note.title.to_lowercase().contains(&trimmed)
             }
             || words_match(&note.participants)
     };

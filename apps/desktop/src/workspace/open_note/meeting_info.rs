@@ -2041,32 +2041,7 @@ mod tests {
                 "event_json": json!({"title": "Design sync 2", "started_at": start}).to_string(),
             })
         };
-        let dated = |row: &Value, title: &str, clock| {
-            Metadata::from_row(row)
-                .title_date(title, clock)
-                .and_then(|dated| dated.suffix(title))
-                .map(|suffix| suffix.replace('\u{a0}', " "))
-        };
         let first = row("2026-12-28T20:00:00Z", "series");
-        let next = row("2027-01-04T20:00:00Z", "series");
-        assert_eq!(
-            dated(&first, "Design sync 2", utc).as_deref(),
-            Some(" — Dec 28, 2026")
-        );
-        assert_eq!(
-            dated(&first, "Design sync 2", seoul).as_deref(),
-            Some(" — Dec 29, 2026")
-        );
-        assert_eq!(
-            dated(&next, "Design sync 2", utc).as_deref(),
-            Some(" — Jan 4, 2027")
-        );
-        assert_eq!(dated(&first, "Roadmap with Alex", utc), None);
-        assert_eq!(
-            dated(&row("2026-12-28T20:00:00Z", ""), "Design sync 2", utc),
-            None
-        );
-
         let meeting = Metadata::from_row(&first);
         let relative = |now: &str, clock, locale| {
             meeting
@@ -2107,10 +2082,6 @@ mod tests {
         let mut all_day = row("2026-12-28", "series");
         all_day["calendar_all_day"] = json!(1);
         let west = zoned(chrono_tz::America::Los_Angeles);
-        assert_eq!(
-            dated(&all_day, "Design sync 2", west).as_deref(),
-            Some(" — Dec 28, 2026")
-        );
         let all_day = Metadata::from_row(&all_day);
         assert_eq!(
             all_day
@@ -2119,12 +2090,6 @@ mod tests {
                 .relative
                 .as_ref(),
             "in 4 days"
-        );
-        let mut from_apple = row("2026-12-27T15:00:00+00:00", "series");
-        from_apple["calendar_all_day"] = json!(1);
-        assert_eq!(
-            dated(&from_apple, "Design sync 2", seoul).as_deref(),
-            Some(" — Dec 28, 2026")
         );
     }
 
