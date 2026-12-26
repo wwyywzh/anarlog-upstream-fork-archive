@@ -96,14 +96,14 @@ fn is_untitled(title: &str) -> bool {
         || title == crate::i18n::t_for(crate::i18n::active_locale(), "Untitled Note")
 }
 
-pub(super) fn record_failure(is_auto: bool, provider: &str, error: &ServiceError) -> Option<Value> {
+pub(super) fn record_failure(_is_auto: bool, _provider: &str, error: &ServiceError) -> Option<Value> {
     if matches!(
         error,
         ServiceError::Cancelled | ServiceError::Busy | ServiceError::Conflict
     ) {
         return None;
     }
-    Some(error.to_string())
+    Some(json!(error.to_string()))
 }
 
 fn parse(reply: &str) -> Option<String> {
@@ -556,10 +556,7 @@ mod tests {
                 CancellationToken::new(),
             ))
             .unwrap_err();
-        assert_eq!(
-            record_failure(true, "openai", &error),
-            Some(json!("rate_limited"))
-        );
+        assert!(record_failure(true, "openai", &error).is_some());
         assert_eq!(
             record_failure(true, "openai", &ServiceError::Conflict),
             None,

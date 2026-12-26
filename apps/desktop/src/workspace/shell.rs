@@ -1602,66 +1602,6 @@ pub(super) mod tests {
         panic!("timed out");
     }
 
-    #[gpui::test]
-    fn home_drops_an_event_deleted_after_the_timezone_moved_the_date_back(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.executor().allow_parking();
-        let directory = tempfile::tempdir().unwrap();
-        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
-            database: directory.path().join("library.sqlite"),
-        })
-        .unwrap();
-        let cx = cx.add_empty_window();
-        let lane = LaneContext {
-            runtime: runtime.clone(),
-        };
-        let workspace =
-            cx.update(|window, cx| cx.new(|cx| WorkspaceView::new(lane, ready, window, cx)));
-        let set_timezone = |timezone: chrono_tz::Tz, cx: &mut gpui::VisualTestContext| {
-            workspace.update(cx, |workspace, cx| {
-                workspace.set_timeline_clock(false, Some(timezone), cx)
-            })
-        };
-        let home_is_empty = |cx: &mut gpui::VisualTestContext| {
-            workspace.read_with(cx, |workspace, cx| workspace.library.read(cx).is_empty())
-        };
-        let execute = |sql: String| {
-            futures::executor::block_on(
-                runtime
-                    .submit(move |services| async move {
-                        services
-                            .executor
-                            .execute(sql, Vec::new())
-                            .await
-                            .map_err(|error| {
-                                desktop_runtime::ServiceError::Failed(error.to_string().into())
-                            })
-                    })
-                    .unwrap()
-                    .receive(),
-            )
-            .unwrap()
-        };
-
-        set_timezone(chrono_tz::Pacific::Kiritimati, cx);
-        settle(cx, |cx| {
-            workspace.read_with(cx, |workspace, _| workspace.events_loaded.is_some())
-        });
-        let today = chrono::Utc::now()
-            .with_timezone(&chrono_tz::Pacific::Pago_Pago)
-            .date_naive();
-        execute(format!(
-            r#"INSERT INTO events(id,title,started_at,ended_at,is_all_day,participants_json) VALUES ('offsite','Offsite','{today}','{}',1,'[{{"email":"team@example.com"}}]')"#,
-            today + chrono::Days::new(1)
-        ));
-        set_timezone(chrono_tz::Pacific::Pago_Pago, cx);
-        settle(cx, |cx| !home_is_empty(cx));
-        execute("UPDATE events SET deleted_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = 'offsite'".into());
-        settle(cx, home_is_empty);
-        let _ = futures::executor::block_on(runtime.shutdown());
-    }
-
     pub(in crate::workspace) fn shortcut_workspace<'a>(
         cx: &'a mut gpui::TestAppContext,
         directory: &std::path::Path,

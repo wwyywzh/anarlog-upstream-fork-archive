@@ -1036,6 +1036,22 @@ mod tests {
         block_on(runtime.shutdown()).unwrap();
     }
 
+    fn execute(
+        runtime: &RuntimeHandle,
+        sql: String,
+        args: Vec<serde_json::Value>,
+    ) -> Vec<serde_json::Value> {
+        block_on(
+            runtime
+                .submit(move |services| async move {
+                    services.executor.execute(sql, args).await.map_err(failure)
+                })
+                .unwrap()
+                .receive(),
+        )
+        .unwrap()
+    }
+
     #[test]
     fn home_hides_a_note_while_its_undo_is_offered_even_when_the_database_is_behind() {
         use gpui::Role;

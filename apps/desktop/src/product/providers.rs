@@ -1810,7 +1810,7 @@ impl ProviderView {
             .to_owned()
     }
 
-    fn discovery_signature(&self, provider: &str, cx: &gpui::App) -> String {
+    fn discovery_signature(&self, provider: &str, _cx: &gpui::App) -> String {
         let base_url = self.discovery_base(provider);
         let kind = litellm::connection_kind(self.kind, provider);
         let key_marker = self
@@ -9399,7 +9399,6 @@ mod tests {
                 super::super::LaneContext { runtime },
                 super::super::ProductRoute::Models,
                 models,
-                None,
                 Default::default(),
                 window,
                 cx,
@@ -9499,7 +9498,6 @@ mod tests {
                 super::super::LaneContext { runtime },
                 super::super::ProductRoute::Models,
                 Arc::new(ModelToDownload),
-                None,
                 Default::default(),
                 window,
                 cx,

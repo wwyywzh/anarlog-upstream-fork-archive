@@ -671,8 +671,6 @@ pub async fn transcribe(
     cancellation: CancellationToken,
 ) -> Result<()> {
     let started_at = chrono::Utc::now();
-    let requested = std::time::Instant::now();
-    let latency_ms = || json!(requested.elapsed().as_millis() as u64);
     let digest = |audio: PathBuf| async move {
         tokio::task::spawn_blocking(move || hash_file(&audio).map(|(_, sha256)| sha256))
             .await

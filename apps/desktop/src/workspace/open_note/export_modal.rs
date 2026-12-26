@@ -441,7 +441,6 @@ impl ExportModal {
             ("export_include_summary", json!(form.summary)),
             ("export_include_transcript", json!(form.transcript)),
         ];
-        let export_format = format_key(form.format);
         cx.notify();
         let flushes: Vec<_> = self
             .editors

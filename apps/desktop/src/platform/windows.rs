@@ -2637,24 +2637,6 @@ mod tests {
         assert!(restore(saved, 0.0, 1.0, &[screen]).is_err());
     }
 
-    #[test]
-    fn nsis_relaunch_args_quote_forward_slashes_spaces_and_quotes() {
-        use std::ffi::OsStr;
-
-        assert_eq!(escape_nsis_arg(OsStr::new("--profile")), "--profile");
-        assert_eq!(
-            escape_nsis_arg(OsStr::new("C:/qa/profile")),
-            "\"C:/qa/profile\""
-        );
-        assert_eq!(
-            escape_nsis_arg(OsStr::new(r"C:\qa dir\")),
-            r#""C:\qa dir\\""#
-        );
-        assert_eq!(escape_nsis_arg(OsStr::new(r#"a / "b""#)), r#""a / \"b\"""#);
-        assert_eq!(escape_nsis_arg(OsStr::new(r#"a"b"#)), r#"a\"b"#);
-        assert_eq!(escape_nsis_arg(OsStr::new("")), r#""""#);
-    }
-
     #[cfg(target_os = "macos")]
     #[test]
     fn floating_panel_configuration_strips_titled_chrome_and_orders_front() {

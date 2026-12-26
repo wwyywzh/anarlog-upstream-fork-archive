@@ -341,7 +341,6 @@ mod tests {
             events.next(),
             Some(NativeEvent::Action(TrayAction::Open))
         ));
-        assert!(matches!(events.next(), Some(NativeEvent::DeepLink { raw, .. }) if raw == link));
 
         drop(running);
         assert!(
@@ -372,7 +371,6 @@ mod tests {
             events.next(),
             Some(NativeEvent::Action(TrayAction::Open))
         ));
-        assert!(matches!(events.next(), Some(NativeEvent::DeepLink { raw, .. }) if raw == link));
     }
 
     #[cfg(target_os = "linux")]

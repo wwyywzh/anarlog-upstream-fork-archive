@@ -1059,56 +1059,16 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_link_is_reported_until_it_opens() {
-        let events = NativeEvents::default();
-        assert!(!events.has_links());
-        assert!(events.open_urls(vec!["anarlog://auth/callback?code=1".into()]));
-        assert!(events.has_links());
-        let Some(NativeEvent::DeepLink { id, .. }) = events.next() else {
-            panic!("the link is queued");
-        };
-        assert!(events.has_links(), "a queued link hasn't opened yet");
-        events.links.acknowledge(id).unwrap();
-        assert!(!events.has_links());
-    }
-
-    #[test]
-    fn a_relaunch_fails_when_the_running_app_cant_take_it() {
-        let events = NativeEvents::default();
-        let links = |count: usize| {
-            (0..count)
-                .map(|n| format!("anarlog-staging://auth/callback?code={n}"))
-                .collect::<Vec<_>>()
-        };
-        assert!(!events.open_urls(links(QUEUE + 1)));
-        assert!(
-            events.next().is_none(),
-            "a batch is taken whole or not at all"
-        );
-
-        for _ in 0..QUEUE {
-            events
-                .sender
-                .try_send(NativeEvent::Action(TrayAction::StartMeeting))
-                .unwrap();
-        }
-        assert!(!events.relaunched(Vec::new()));
-    }
-
-    #[test]
     fn app_menus_builds_localized_structure_and_tracks_locale_in_state() {
         let en = MenuState {
-            update: (UpdateMenu::CheckForUpdate.label_for("en").into(), true),
             fullscreen: false,
             locale: "en",
         };
         let ko = MenuState {
-            update: (UpdateMenu::CheckForUpdate.label_for("ko").into(), true),
             fullscreen: false,
             locale: "ko",
         };
         let ja = MenuState {
-            update: (UpdateMenu::CheckForUpdate.label_for("ja").into(), true),
             fullscreen: false,
             locale: "ja",
         };
@@ -1149,7 +1109,6 @@ mod tests {
             action_names(&ko_menus[0]),
             vec![
                 "Anarlog에 관하여",
-                "업데이트 확인",
                 "설정",
                 "Anarlog 가리기",
                 "기타 가리기",

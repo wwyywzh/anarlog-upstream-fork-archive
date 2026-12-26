@@ -267,7 +267,6 @@ pub async fn transcribe(
     cancellation: CancellationToken,
 ) -> Result<String> {
     let target = target(services, request).await?;
-    let provider = target.provider.to_string();
     let languages = target.languages(request);
     let params = BatchParams {
         session_id: owner.into(),

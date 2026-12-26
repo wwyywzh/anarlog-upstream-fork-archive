@@ -36,7 +36,7 @@ use crate::{
         playback::{self, Playback},
         recovery, retention,
     },
-    product::{OpenWorkspaceSection, ProductPane, Scope, local::HostEffects},
+    product::{OpenWorkspaceSection, ProductPane},
     runtime_bridge,
     ui::theme::theme,
     workspace::{NoteEvent, WorkspaceAction, WorkspaceView, navigation::Route, pins},
@@ -155,7 +155,6 @@ impl ApplicationView {
         let storage_root = storage.root.clone();
         let profile = storage.root.clone();
         let shipping_store = storage.shipping_store();
-        let shipping_webview = storage.shipping_webview();
         cx.set_global(crate::shipping_store::ShippingStore(shipping_store.clone()));
         let meeting_host = MeetingHost::install(cx);
         let toasts = toasts::install(cx);
@@ -208,7 +207,11 @@ impl ApplicationView {
                     } else if let Some(product) = &this.product {
                         product.update(cx, |product, cx| product.cancel_shortcut_capture(cx));
                     }
-                    this.sync_product_window_hidden(cx);
+                    if let Some(product) = &this.product {
+                        product.update(cx, |product, cx| {
+                            product.set_main_window_hidden(!active, cx)
+                        });
+                    }
                     if active {
                         this.pending_floating_bar = None;
                         this.sync_floating_bar(cx);
@@ -420,9 +423,6 @@ impl ApplicationView {
             if let Some(held) = held_startup {
                 held.await.map_err(|_| ServiceError::Closed)??;
             }
-            if let Some(mirror) = shipping_webview {
-                crate::shipping_webview::import(&mirror, &profile);
-            }
             let native = NativeServices::new(startup_runtime.clone(), storage, effects.clone()).await?;
             let storage = Arc::new(ProfileStorage {
                 root: profile,
@@ -631,7 +631,6 @@ impl ApplicationView {
             NativeEvent::Quit => self.quit_now(window, cx),
             NativeEvent::Action(action) => self.lifecycle_action(action, window, cx),
             NativeEvent::ToggleRecording => self.toggle_recording(window, cx),
-            NativeEvent::DeepLink { .. } => {}
         }
     }
 
@@ -642,16 +641,6 @@ impl ApplicationView {
     pub fn native_tick(&mut self, cx: &mut Context<Self>) {
         self.sync_recording_title(cx);
         self.poll_downloads(cx);
-        let Some(services) = &self.services else {
-            return;
-        };
-        let update = services.capture.take_update(u64::MAX);
-        let capturing = matches!(
-            update.phase,
-            Phase::Loading | Phase::Listening | Phase::Finalizing
-        ) || !services.capture.saving_in_background().is_empty();
-        self.workspace
-            .update(cx, |workspace, cx| workspace.set_capturing(capturing, cx));
     }
 
     fn capture_event(&mut self, event: &CaptureEvent, cx: &mut Context<Self>) {
@@ -1232,7 +1221,6 @@ impl ApplicationView {
         self.startup_failed_toast(message, cx);
         self.startup_error = Some(error);
         self.watch_preferences(cx);
-        self.watch_updates(cx);
     }
 
     fn startup_failed_toast(
@@ -1982,7 +1970,6 @@ impl ApplicationView {
                     this.show_windows_after_quit_stopped(cx);
                     this.closing = false;
                     this.drain_timed_out = false;
-                    this.save_pending_update(cx);
                     this.sync_input_blocked(cx);
                     if release_writer_pause_on_abort && this.writers_paused {
                         this.resume_writers(cx);
@@ -2006,7 +1993,6 @@ impl ApplicationView {
                         }
                         note.update(cx, |note, cx| note.resume_summaries(cx));
                         for window in this.note_windows.values() { let _ = window.update(cx, |view, _, cx| view.resume(cx)); }
-                        this.refresh_brief_after_account_or_client(false, cx);
                         cx.notify();
                     } else {
                         cx.notify();

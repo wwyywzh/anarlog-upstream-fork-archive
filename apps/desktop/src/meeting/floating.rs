@@ -1856,13 +1856,6 @@ mod tests {
             ],
         );
         assert_eq!(selves(cx), [false, true, false, false, false, false]);
-        for user in [Some("h-ana"), None] {
-            sign_in(cx, user);
-            bar.read_with(cx, |bar, _| {
-                assert_eq!(bar.bubbles[0].speaker, "Speaker 1");
-                assert_eq!(bar.bubbles[1].speaker, "Ben Ortiz (You)");
-            });
-        }
         sql(
             r#"UPDATE sessions SET metadata_json = '{"speaker_context":{"intervals":[{"start_ms":0,"end_ms":1000,"active_call":false,"calendar_call":false,"mic_isolated":true,"shared_microphone":false,"title":"","self_names":[],"participants":[]},{"start_ms":1000,"end_ms":7000,"active_call":false,"calendar_call":false,"mic_isolated":false,"shared_microphone":true,"title":"","self_names":[],"participants":[]}]}}' WHERE id = 's'"#,
         );

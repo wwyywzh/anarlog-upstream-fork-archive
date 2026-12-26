@@ -8,9 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anlg_notification_interface::{
-    Notification, NotificationAction, NotificationContext, NotificationSource,
-};
+use anlg_notification_interface::{Notification, NotificationContext};
 use chrono::Utc;
 use desktop_runtime::{CancellationToken, Result, RuntimeHandle, ServiceError, SessionId};
 use futures::{StreamExt, channel::mpsc};
@@ -272,22 +270,7 @@ impl MeetingAutomation {
         &self.triggers
     }
 
-    fn notification_source_kind(source: Option<&NotificationSource>) -> &'static str {
-        match source {
-            Some(NotificationSource::CalendarEvent { .. }) => "calendar_event",
-            Some(NotificationSource::Session { .. }) => "session",
-            Some(NotificationSource::MicDetected { .. }) => "mic_detected",
-            None => "unknown",
-        }
-    }
-
     pub fn show(&mut self, notification: Notification) -> Result<bool> {
-        let source_type = Self::notification_source_kind(notification.source.as_ref());
-        let is_persistent = notification.is_persistent();
-        let has_options = notification
-            .options
-            .as_ref()
-            .is_some_and(|options| !options.is_empty());
         let notifications = self
             .notifications
             .as_mut()

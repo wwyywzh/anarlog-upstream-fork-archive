@@ -68,13 +68,11 @@ impl ApplicationView {
 
     pub(super) fn meeting_observed(&mut self, observed: &Observed, cx: &mut Context<Self>) {
         match observed {
-            Observed::MicDetected { apps, .. } => self.meeting_mic_started(apps, cx),
-            Observed::MicStopped(apps) => self.meeting_mic_stopped(apps, cx),
-            Observed::Notification { key, action, .. } => {
-                self.schedule_notification_action(key, *action, cx);
-            }
             Observed::Sleep(true) => self.cancel_recording_reminder(cx),
-            Observed::Sleep(false) => {}
+            Observed::MicDetected { .. }
+            | Observed::MicStopped(_)
+            | Observed::Notification { .. }
+            | Observed::Sleep(false) => {}
         }
     }
 }

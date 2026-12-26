@@ -1419,7 +1419,7 @@ impl Dictation {
                 Ok((result, path)) => (result, Some(path)),
                 Err(error) => (Err(error), None),
             };
-            let (inserted, completed_metrics) = match result {
+            let (inserted, _completed_metrics) = match result {
                 Ok(Some((text, source, stop_to_text_ms, transcript_ms))) => {
                     let insert = this.update(cx, |this, cx| {
                         if !this.can_deliver_run(&run_owner, run_epoch, cx) {

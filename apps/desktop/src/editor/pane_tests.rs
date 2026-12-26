@@ -1,4 +1,4 @@
-use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use desktop_runtime::{DocumentSnapshot, Profile, RuntimeHandle, SessionId};
 use futures::executor::block_on;
@@ -13,7 +13,6 @@ use super::{
     document::{Document, inline_text},
     drop::SessionDrag,
     find::FindOptions,
-    menu::EditorRequest,
 };
 use crate::contracts::{EditorInit, LaneContext};
 use crate::test_support::wait_until;

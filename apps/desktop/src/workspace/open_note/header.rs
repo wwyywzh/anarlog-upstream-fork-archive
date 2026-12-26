@@ -3,7 +3,7 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::{NoteEvent, NoteView, Route, Theme, folder_label, icon};
+use super::{NoteEvent, NoteView, Theme, folder_label, icon};
 use crate::{
     i18n,
     ui::{

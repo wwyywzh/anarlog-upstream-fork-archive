@@ -368,7 +368,7 @@ mod tests {
     use super::*;
     use crate::workspace::{
         library::{OpenNote, RowKey, tests::note},
-        shell::tests::{settle, shortcut_workspace},
+        shell::tests::shortcut_workspace,
     };
 
     struct Home {

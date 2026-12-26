@@ -115,7 +115,6 @@ impl NoteView {
     ) -> Option<AnyElement> {
         let editor = self.memo_editor()?;
         if !editor.read(cx).is_pristine()
-            || self.brief_generating()
             || self.mode == SessionMode::Active
             || self.tabs().contains(&super::NoteTab::Transcript)
         {
@@ -181,7 +180,6 @@ impl NoteView {
                 .flex()
                 .flex_col()
                 .items_start()
-                .children(self.brief_suggestion(colors, cx))
                 .children(rows)
                 .into_any_element(),
         )

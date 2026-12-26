@@ -15,7 +15,6 @@ const SETTINGS: Page = Page {
     label: "Settings",
     icon: "product/Settings02Icon.svg",
     terms: &[],
-    requires_pro: false,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -498,7 +497,7 @@ mod tests {
             ["All Notes", "Customer call"]
         );
         let settings = rows(&library(), &[], "settings");
-        assert_eq!(settings.iter().filter(|row| row.selectable()).count(), 8);
+        assert_eq!(settings.iter().filter(|row| row.selectable()).count(), 9);
         assert_eq!(
             settings[1].destination(),
             Some((Route::Settings("app".into()), true))

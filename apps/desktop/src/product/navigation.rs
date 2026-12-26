@@ -273,6 +273,16 @@ pub fn in_sidebar(_page: Page) -> bool {
     true
 }
 
+pub fn former_labels(page: Page) -> &'static [&'static str] {
+    match page.id {
+        "app" => &["Appearance"],
+        "privacy" => &["Permissions"],
+        "transcription" => &["AI", "Transcription", "Dictionary"],
+        "intelligence" => &["AI", "Summaries and chat"],
+        _ => &[],
+    }
+}
+
 pub fn opens_workspace(page: Page) -> bool {
     matches!(page.id, "folders" | "templates")
 }

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use chrono::DateTime;
 use desktop_runtime::{
     CancellationToken, Result, RuntimeHandle, SearchFilters, SearchOptions, SearchRequest,

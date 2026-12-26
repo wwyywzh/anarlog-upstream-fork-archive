@@ -6,7 +6,7 @@ use std::{
 
 use desktop_runtime::ServiceError;
 use gpui::{Context, SharedString, Window};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{ApplicationView, toasts};
 use crate::{

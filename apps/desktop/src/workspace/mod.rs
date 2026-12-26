@@ -2,6 +2,7 @@ pub mod assets;
 pub mod catalog_icons;
 pub(crate) mod chat_folders;
 pub mod edit_review;
+mod facehash;
 pub mod folder_picker;
 pub mod folders;
 pub mod folders_view;
@@ -31,6 +32,7 @@ mod undo_delete;
 
 #[cfg(test)]
 pub(crate) use library::OpenNote;
+pub use facehash::facehash;
 pub use open_note::meeting_records::MeetingRecords;
 pub(crate) use open_note::{
     NoteEvent, NoteView, SummaryEvent, SummaryJobs, summary_has_content, summary_unwritten,

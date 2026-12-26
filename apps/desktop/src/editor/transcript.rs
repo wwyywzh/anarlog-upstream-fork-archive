@@ -319,7 +319,6 @@ impl TranscriptView {
             _watch: watch,
             _live: observe,
             _uploads: observe_uploads,
-            _account: account,
         }
     }
 

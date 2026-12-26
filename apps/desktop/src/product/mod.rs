@@ -8,7 +8,6 @@ pub(crate) mod navigation;
 mod pages;
 mod preferences_view;
 pub(crate) use pages::binding_label;
-pub(crate) use preferences_view::GENERAL_SETTINGS_KEYS;
 pub(crate) mod provider_catalog;
 mod provider_models;
 pub(crate) mod providers;

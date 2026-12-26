@@ -16,7 +16,7 @@ impl ApplicationView {
         cx: &mut Context<Self>,
     ) -> Vec<Subscription> {
         vec![
-            cx.subscribe(view, |this, _, event: &EditorEvent, cx| match event {
+            cx.subscribe(view, |_, _, event: &EditorEvent, cx| match event {
                 EditorEvent::OpenLink(url)
                     if url.starts_with("https://")
                         || url.starts_with("http://")

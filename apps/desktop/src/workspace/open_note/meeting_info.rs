@@ -4,15 +4,19 @@ use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Tim
 use chrono_tz::Tz;
 use desktop_runtime::{CancellationToken, Result, RuntimeHandle, SessionId};
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyDownEvent, Pixels, Render,
+    Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyDownEvent, Render,
     SharedString, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 
 use super::super::mutations::failure;
+use crate::application::toasts;
+use crate::meeting::{
+    speaker::{PROFILE_SQL, SelfIdentity, self_display_label},
+    widgets::spinner,
+};
 use crate::ui::a11y::Accessible;
-use crate::meeting::speaker::{PROFILE_SQL, SelfIdentity, self_display_label};
 use crate::ui::{
     components::{Button, ButtonVariant, floating},
     input::{InputEvent, TextInput, TitleDate},
@@ -640,7 +644,7 @@ impl MeetingInfo {
         }));
     }
 
-    fn apply(&mut self, row: &Value, cx: &mut Context<Self>) {
+    fn apply(&mut self, row: &Value, _cx: &mut Context<Self>) {
         let created = row["created_at"].as_str().unwrap_or_default();
         if self.pending_created_at.as_deref() == Some(created) {
             self.pending_created_at = None;

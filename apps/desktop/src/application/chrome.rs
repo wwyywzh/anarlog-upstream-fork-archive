@@ -609,7 +609,7 @@ fn window_buttons(window: &Window, cx: &App) -> Option<[Vec<WindowButton>; 2]> {
 
 #[cfg(test)]
 mod tests {
-    use desktop_runtime::{Profile, RuntimeState, ServiceError};
+    use desktop_runtime::{Profile, RuntimeState};
     use gpui::Focusable;
 
     use super::*;

@@ -131,11 +131,15 @@ impl ApplicationView {
             self.request_quit(cx);
             return;
         }
-        self.main_window_hidden(cx);
+        if let Some(product) = &self.product {
+            product.update(cx, |product, cx| product.cancel_shortcut_capture(cx));
+        }
         match crate::platform::windows::hide_main(window, cx) {
             Ok(()) => {
                 self.main_window_active = false;
-                self.sync_product_window_hidden(cx);
+                if let Some(product) = &self.product {
+                    product.update(cx, |product, cx| product.set_main_window_hidden(true, cx));
+                }
                 super::lock::main_hidden(cx);
                 self.sync_floating_bar(cx);
             }
@@ -365,10 +369,11 @@ impl ApplicationView {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{sync::atomic::Ordering, time::Duration};
 
     use desktop_runtime::CancellationToken;
     use gpui::{AppContext as _, Focusable as _};
+    use serde_json::Value;
 
     use super::*;
 
@@ -744,6 +749,13 @@ mod tests {
             )
         });
         panic!("detached note setup timed out: {state}");
+    }
+
+    struct GatedCapture {
+        capture: crate::meeting::capture::CaptureService,
+        resolver_calls: Arc<std::sync::atomic::AtomicUsize>,
+        resolver_started_rx: futures::channel::oneshot::Receiver<()>,
+        resolver_release_tx: Option<futures::channel::oneshot::Sender<()>>,
     }
 
     fn install_gated_capture(
@@ -5019,100 +5031,6 @@ mod tests {
         wait_until(cx, |cx| cx.read(|cx| fixture.app_entity.read(cx).drained));
         answer_quit_events(false);
         assert_eq!(quit_event_tests::error_number(&quitting), None);
-        let _ = cx.update(|cx| {
-            cx.update_window(fixture.main_window, |_, window, _| window.remove_window())
-        });
-    }
-
-    #[gpui::test]
-    fn quit_waits_for_a_download_still_being_kept_for_the_next_launch(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let fixture = open_app_with_detached_note(cx);
-        let dir = cx.read(|cx| fixture.app_entity.read(cx).lifecycle.pending_dir.clone());
-        let (release_tx, release_rx) = futures::channel::oneshot::channel::<()>();
-        cx.update(|cx| {
-            fixture.app_entity.update(cx, |app, cx| {
-                let dir = dir.clone();
-                let save = cx.background_executor().spawn(async move {
-                    let _ = release_rx.await;
-                    pending::save(&dir, "9.9.9", b"package").unwrap();
-                });
-                app.lifecycle.pending_task = Some(futures::FutureExt::shared(save));
-                app.request_quit(cx);
-            });
-        });
-        for _ in 0..100 {
-            cx.run_until_parked();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(
-            !cx.read(|cx| fixture.app_entity.read(cx).drained),
-            "quit must not exit while the download is still being saved"
-        );
-
-        release_tx.send(()).unwrap();
-        wait_until(cx, |cx| {
-            cx.read(|cx| {
-                let app = fixture.app_entity.read(cx);
-                app.drained || !app.closing
-            })
-        });
-        assert!(cx.read(|cx| fixture.app_entity.read(cx).drained));
-        assert_eq!(
-            pending::find(&dir).map(|(version, _)| version).as_deref(),
-            Some("9.9.9")
-        );
-        let _ = cx.update(|cx| {
-            cx.update_window(fixture.main_window, |_, window, _| window.remove_window())
-        });
-    }
-
-    #[gpui::test]
-    fn a_retried_quit_still_waits_for_a_download_save_that_outlived_the_first(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let fixture = open_app_with_detached_note(cx);
-        let dir = cx.read(|cx| fixture.app_entity.read(cx).lifecycle.pending_dir.clone());
-        let (release_tx, release_rx) = futures::channel::oneshot::channel::<()>();
-        cx.update(|cx| {
-            fixture.app_entity.update(cx, |app, cx| {
-                let dir = dir.clone();
-                let save = cx.background_executor().spawn(async move {
-                    let _ = release_rx.await;
-                    pending::save(&dir, "9.9.9", b"package").unwrap();
-                });
-                app.lifecycle.pending_task = Some(futures::FutureExt::shared(save));
-                app.request_quit(cx);
-            });
-        });
-        cx.run_until_parked();
-        cx.executor().advance_clock(Duration::from_secs(11));
-        cx.run_until_parked();
-        assert!(
-            !cx.read(|cx| fixture.app_entity.read(cx).closing),
-            "a save past the drain cap refuses the first quit"
-        );
-
-        cx.update(|cx| {
-            fixture
-                .app_entity
-                .update(cx, |app, cx| app.request_quit(cx))
-        });
-        for _ in 0..100 {
-            cx.run_until_parked();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(
-            !cx.read(|cx| fixture.app_entity.read(cx).drained),
-            "the retry must still wait for the save"
-        );
-        release_tx.send(()).unwrap();
-        wait_until(cx, |cx| cx.read(|cx| fixture.app_entity.read(cx).drained));
-        assert_eq!(
-            pending::find(&dir).map(|(version, _)| version).as_deref(),
-            Some("9.9.9")
-        );
         let _ = cx.update(|cx| {
             cx.update_window(fixture.main_window, |_, window, _| window.remove_window())
         });

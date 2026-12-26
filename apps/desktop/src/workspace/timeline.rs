@@ -789,14 +789,8 @@ mod tests {
         retreat.event_start = "2026-12-11T00:00:00+00:00".into();
         retreat.event_end = "2026-12-12T00:00:00+00:00".into();
         let sessions = [retreat];
-        let holiday = event_row(&serde_json::json!({
-            "id": "holiday",
-            "title": "Holiday",
-            "started_at": "2026-12-10",
-            "ended_at": "2026-12-11",
-            "is_all_day": 1,
-        }))
-        .unwrap();
+        let mut holiday = event("Holiday", "2026-12-10", "2026-12-11");
+        holiday.all_day = true;
         let events = window(vec![holiday]);
         let timeline = build(&sessions, &events, now, los_angeles);
         assert_eq!(
