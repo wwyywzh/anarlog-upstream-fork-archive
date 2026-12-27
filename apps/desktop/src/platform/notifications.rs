@@ -4,6 +4,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub use anlg_notification_windows as native_notifications;
+
 pub use anlg_notification_interface::{Notification, NotificationContext, NotificationSource};
 use anlg_notification_interface::{NotificationLabels, unix_now, whole_minutes, whole_seconds};
 use desktop_runtime::{Result, ServiceError};
@@ -27,14 +29,6 @@ pub struct NativeNotifications;
 impl NotificationAdapter for NativeNotifications {
     fn show(&mut self, notification: &Notification) -> Result<()> {
         let labels = labels(notification, crate::i18n::active_locale(), unix_now());
-        #[cfg(target_os = "linux")]
-        {
-            gtk::init().map_err(|error| ServiceError::Failed(error.to_string().into()))?;
-            anlg_notification_linux::show(notification, &labels);
-        }
-        #[cfg(target_os = "macos")]
-        anlg_notification_macos::show(notification, &labels);
-        #[cfg(target_os = "windows")]
         anlg_notification_windows::show(notification, &labels);
         Ok(())
     }
@@ -92,39 +86,9 @@ pub fn starting_in_minutes(locale: &str, minutes: u64) -> String {
 
 impl NativeNotifications {
     pub fn install_actions(send: Arc<dyn Fn(String, Action) + Send + Sync>) {
-        #[cfg(target_os = "linux")]
         Self::install_portable_actions(send);
-        #[cfg(target_os = "windows")]
-        Self::install_portable_actions(send);
-        #[cfg(target_os = "macos")]
-        {
-            let cb = send.clone();
-            anlg_notification_macos::setup_collapsed_confirm_handler(move |key, _| {
-                cb(key, Action::Confirm)
-            });
-            let cb = send.clone();
-            anlg_notification_macos::setup_expanded_accept_handler(move |key, _| {
-                cb(key, Action::Accept)
-            });
-            let cb = send.clone();
-            anlg_notification_macos::setup_dismiss_handler(move |key, _| cb(key, Action::Dismiss));
-            let cb = send.clone();
-            anlg_notification_macos::setup_collapsed_timeout_handler(move |key, _| {
-                cb(key, Action::Timeout)
-            });
-            let cb = send.clone();
-            anlg_notification_macos::setup_option_selected_handler(move |key, index| {
-                if let Ok(index) = usize::try_from(index) {
-                    cb(key, Action::Option(index));
-                }
-            });
-            anlg_notification_macos::setup_footer_action_handler(move |key, _| {
-                send(key, Action::Footer)
-            });
-        }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn install_portable_actions(send: Arc<dyn Fn(String, Action) + Send + Sync>) {
         let cb = send.clone();
         native_notifications::setup_notification_confirm_handler(move |key| {
@@ -153,46 +117,14 @@ impl NativeNotifications {
 }
 
 pub fn dismiss_all() {
-    #[cfg(target_os = "macos")]
-    anlg_notification_macos::dismiss_all();
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
     native_notifications::dismiss_all();
 }
 
 pub fn do_not_disturb() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        crate::platform::process::command("defaults")
-            .args([
-                "read",
-                "com.apple.controlcenter",
-                "NSStatusItem Visible FocusModes",
-            ])
-            .output()
-            .is_ok_and(|output| {
-                output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "1"
-            })
-    }
-    #[cfg(not(target_os = "macos"))]
     false
 }
 
-pub fn request_attention() {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2::{class, msg_send, runtime::AnyObject};
-        const INFORMATIONAL_REQUEST: isize = 10;
-        unsafe {
-            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-            let _: isize = msg_send![app, requestUserAttention: INFORMATIONAL_REQUEST];
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-use anlg_notification_linux as native_notifications;
-#[cfg(target_os = "windows")]
-use anlg_notification_windows as native_notifications;
+pub fn request_attention() {}
 
 pub struct Notifications<A> {
     adapter: A,

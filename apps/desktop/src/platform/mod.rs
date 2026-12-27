@@ -9,7 +9,6 @@ pub mod package;
 pub mod permissions;
 pub mod process;
 pub mod shortcuts;
-#[cfg(target_os = "windows")]
 pub mod single_instance;
 pub mod sounds;
 pub mod spellcheck;

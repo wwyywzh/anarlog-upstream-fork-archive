@@ -73,8 +73,8 @@ fn failed(message: impl Into<String>) -> ServiceError {
     ServiceError::Failed(message.into().into())
 }
 
-pub(crate) fn native_only(shortcut: &str) -> bool {
-    cfg!(target_os = "macos") && matches!(shortcut, "Fn" | "RightCommand")
+pub(crate) fn native_only(_shortcut: &str) -> bool {
+    false
 }
 
 fn parse(shortcut: &str) -> Result<HotKey> {
@@ -234,8 +234,7 @@ impl gpui::Global for NativeHotkeys {}
 
 pub struct NativePort {
     hub: Rc<RefCell<crate::recording_shortcut::ShortcutHub<NativeShortcuts>>>,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    sender: UnboundedSender<ShortcutEvent>,
+    _sender: UnboundedSender<ShortcutEvent>,
     portal_mode: bool,
     portal_confirmed: bool,
     portal_cancel_confirmed: bool,
@@ -244,8 +243,6 @@ pub struct NativePort {
     shortcut: Option<String>,
     suspended: bool,
     active: bool,
-    #[cfg(target_os = "macos")]
-    listener: Option<anlg_shortcut_macos::Listener>,
 }
 
 impl NativePort {
@@ -260,7 +257,7 @@ impl NativePort {
         (
             Self {
                 hub: hotkeys.hub,
-                sender: hotkeys.sender,
+                _sender: hotkeys.sender,
                 portal_mode,
                 portal_confirmed: false,
                 portal_cancel_confirmed: false,
@@ -269,8 +266,6 @@ impl NativePort {
                 shortcut: None,
                 suspended: false,
                 active: false,
-                #[cfg(target_os = "macos")]
-                listener: None,
             },
             hotkeys.events,
             hotkeys.portal_outcomes,
@@ -306,33 +301,7 @@ impl NativePort {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    fn listen(&mut self, shortcut: &str) -> Result<()> {
-        use anlg_shortcut_macos::{HotKey, Modifier, Modifiers, Options, Output};
-        let modifier = if shortcut == "Fn" {
-            Modifier::Fn
-        } else {
-            Modifier::RightCommand
-        };
-        let sender = self.sender.clone();
-        let listener = anlg_shortcut_macos::Listener::start(
-            HotKey::new(None, Modifiers::from_slice(&[modifier])),
-            Options {
-                double_tap_lock_enabled: false,
-                ..Options::default()
-            },
-            move |output| {
-                let _ = sender.unbounded_send(match output {
-                    Output::StartRecording => ShortcutEvent::Pressed,
-                    Output::StopRecording => ShortcutEvent::Released,
-                    Output::Cancel | Output::Discard => ShortcutEvent::Cancelled,
-                });
-            },
-        )
-        .map_err(|error| failed(error.to_string()))?;
-        self.listener = Some(listener);
-        Ok(())
-    }
+
 }
 
 impl Shortcuts for NativePort {
@@ -344,9 +313,6 @@ impl Shortcuts for NativePort {
         if let Some(cancel_active) = &self.cancel_active {
             cancel_active.store(false, Ordering::SeqCst);
         }
-        #[cfg(target_os = "macos")]
-        self.listener.take();
-
         if self.portal_mode {
             self.portal_confirmed = false;
             self.portal_cancel_confirmed = false;
@@ -410,15 +376,6 @@ impl Shortcuts for NativePort {
                 cancel_assigned: None,
             });
         }
-        #[cfg(target_os = "macos")]
-        if native_only(shortcut) {
-            self.listen(shortcut)?;
-            self.shortcut = Some(shortcut.into());
-            return Ok(ConfigureOutcome::Ready {
-                assigned: None,
-                cancel_assigned: None,
-            });
-        }
         if self.hub.borrow().recording_conflicts_with(shortcut) {
             return Err(failed(
                 "This shortcut is already used for meeting recording. Choose another shortcut.",
@@ -471,17 +428,11 @@ impl Shortcuts for NativePort {
         }
         if suspended {
             self.active = false;
-            #[cfg(target_os = "macos")]
-            self.listener.take();
             return self.apply_native(None, false);
         }
         let Some(shortcut) = self.shortcut.clone() else {
             return Ok(());
         };
-        #[cfg(target_os = "macos")]
-        if native_only(&shortcut) {
-            return self.listen(&shortcut);
-        }
         self.apply_native(Some(&shortcut), false).map_err(|error| {
             failed(crate::i18n::source_message(
                 crate::i18n::DICTATION_SHORTCUT_UNAVAILABLE,
@@ -536,7 +487,7 @@ mod tests {
         }
         assert!(validate("Control+Alt+Space").is_ok());
         assert!(validate("Super+Shift+KeyD").is_ok());
-        assert_eq!(validate("Fn").is_ok(), cfg!(target_os = "macos"));
+        assert!(validate("Fn").is_err());
     }
 
     #[test]
@@ -562,9 +513,6 @@ mod tests {
         assert!(bindings(None, false).is_empty());
         for binding in bindings(Some("Control+Alt+Space"), true) {
             assert!(HotKey::from_str(&binding.accelerator).is_ok());
-        }
-        if cfg!(target_os = "macos") {
-            assert_eq!(ids(bindings(Some("Fn"), true)), ["dictation-cancel=Escape"]);
         }
     }
 

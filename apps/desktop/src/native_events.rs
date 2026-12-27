@@ -359,11 +359,10 @@ impl NativeEvents {
         };
         let sender = self.sender.clone();
         let (dictation, dictation_events) = crate::dictation::shortcut::channel();
-        let portal_mode = crate::platform::shortcuts::uses_portal();
-        let armed_gate = portal_mode.then(|| Arc::new(std::sync::Mutex::new(None::<Arc<str>>)));
-        let cancel_active = portal_mode.then(|| Arc::new(AtomicBool::new(false)));
-        let dictation_configured = portal_mode.then(|| Arc::new(AtomicBool::new(false)));
-        let record_gate = portal_mode.then(|| Arc::new(std::sync::Mutex::new(None::<Arc<str>>)));
+        let armed_gate = Some(Arc::new(std::sync::Mutex::new(None::<Arc<str>>)));
+        let cancel_active = Some(Arc::new(AtomicBool::new(false)));
+        let dictation_configured = Some(Arc::new(AtomicBool::new(false)));
+        let record_gate = Some(Arc::new(std::sync::Mutex::new(None::<Arc<str>>)));
         let dictation_route = crate::dictation::shortcut::router_with_gates(
             dictation.clone(),
             armed_gate.clone(),
@@ -386,7 +385,11 @@ impl NativeEvents {
         });
         let (shortcuts, portal_outcomes_task) = match shortcuts {
             Ok(mut shortcuts) => {
-                let raw_portal_outcomes = shortcuts.take_portal_outcomes();
+                let raw_portal_outcomes: Option<
+                    futures::channel::mpsc::UnboundedReceiver<
+                        crate::platform::shortcuts::PortalBindingOutcome,
+                    >,
+                > = None;
                 let hub = Rc::new(RefCell::new(ShortcutHub::new(
                     shortcuts,
                     record_gate,

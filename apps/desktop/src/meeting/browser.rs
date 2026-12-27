@@ -1224,12 +1224,6 @@ impl BrowserMeetingPort for GpuiBrowserPort {
             })
     }
 
-    #[cfg(target_os = "macos")]
-    fn bundle_id_of(&self, pid: u32) -> Option<String> {
-        anlg_bundle::bundle_id_for_pid(i32::try_from(pid).ok()?)
-    }
-
-    #[cfg(not(target_os = "macos"))]
     fn bundle_id_of(&self, _pid: u32) -> Option<String> {
         None
     }

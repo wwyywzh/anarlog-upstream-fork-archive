@@ -131,16 +131,6 @@ pub fn apply_stored_preferences(runtime: &RuntimeHandle, cx: &mut gpui::App) {
                     .to_owned()
             };
             apply_theme(&text("theme"), cx);
-            if cfg!(target_os = "macos") {
-                let icon = crate::platform::system_settings::dock_icon(
-                    &text("app_icon"),
-                    &text("theme"),
-                    is_dark(cx),
-                );
-                if let Err(error) = crate::platform::system_settings::apply_effect(icon, cx) {
-                    tracing::warn!(%error, "stored app icon could not be applied");
-                }
-            }
             for key in crate::platform::system_settings::KEYS {
                 if let Some(setting) = snapshot.get(key)
                     && let Err(error) =

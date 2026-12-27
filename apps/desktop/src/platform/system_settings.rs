@@ -11,12 +11,10 @@ use sha2::{Digest, Sha256};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     LaunchAtLogin(bool),
-    ShowInDock(bool),
     ShowTrayIcon(bool),
-    #[cfg(target_os = "macos")]
-    RequestScreenRecording,
-    DockIcon(&'static str),
 }
+
+pub const KEYS: [&str; 2] = ["autostart", "show_tray_icon"];
 
 pub const DEFAULT_ICON: &str = if cfg!(debug_assertions) {
     "dev"
@@ -24,47 +22,11 @@ pub const DEFAULT_ICON: &str = if cfg!(debug_assertions) {
     "stable"
 };
 
-pub fn dock_icon(icon: &str, theme: &str, system_dark: bool) -> Effect {
-    let dark = theme == "dark" || (theme != "light" && system_dark);
-    let icon = if icon == "default" {
-        DEFAULT_ICON
-    } else {
-        icon
-    };
-    Effect::DockIcon(match (icon, dark) {
-        ("anagram", false) => "anagram",
-        ("anagram", true) => "anagram-dark",
-        ("dev", false) => "dev",
-        ("dev", true) => "dev-dark",
-        ("staging", false) => "staging",
-        ("staging", true) => "staging-dark",
-        ("journal", _) => "journal",
-        ("notepad", _) => "notepad",
-        ("stone", _) => "stone",
-        ("typewriter-key", _) => "typewriter-key",
-        ("walnut", _) => "walnut",
-        (_, false) => "stable",
-        (_, true) => "stable-dark",
-    })
-}
-
-pub fn apply_effect(effect: Effect, cx: &gpui::App) -> Result<()> {
-    match cx.try_global::<Installed>() {
-        Some(adapter) => adapter.0.apply(effect),
-        None => Ok(()),
-    }
-}
-
-pub const KEYS: [&str; 3] = ["autostart", "show_app_in_dock", "show_tray_icon"];
-
 pub fn effect(key: &str, value: &Value) -> Option<Effect> {
     let on = value.as_bool()?;
     match key {
         "autostart" => Some(Effect::LaunchAtLogin(on)),
-        "show_app_in_dock" if cfg!(target_os = "macos") => Some(Effect::ShowInDock(on)),
         "show_tray_icon" => Some(Effect::ShowTrayIcon(on)),
-        #[cfg(target_os = "macos")]
-        "capture_shared_screens" if on => Some(Effect::RequestScreenRecording),
         _ => None,
     }
 }
@@ -101,14 +63,10 @@ impl SystemSettings for NativeSettings {
     fn apply(&self, effect: Effect) -> Result<()> {
         match effect {
             Effect::LaunchAtLogin(on) => self.login_item.set(on),
-            Effect::ShowInDock(on) => set_show_in_dock(on),
-            #[cfg(target_os = "macos")]
-            Effect::RequestScreenRecording => super::permissions::enable_screen_recording(),
             Effect::ShowTrayIcon(on) => {
                 super::tray::set_visible(on);
                 Ok(())
             }
-            Effect::DockIcon(name) => set_dock_icon(name),
         }
     }
 }
@@ -125,10 +83,7 @@ pub struct LoginItem {
 const LOGIN_ITEM_PREFIX: &str = "Anarlog Native Preview";
 
 fn normalize_identity_path(path: &Path) -> PathBuf {
-    #[cfg(target_os = "windows")]
     let owned = strip_windows_verbatim_prefix(path);
-    #[cfg(not(target_os = "windows"))]
-    let owned = path.to_path_buf();
     let absolute = if owned.is_absolute() {
         owned
     } else if let Ok(cwd) = std::env::current_dir() {
@@ -137,10 +92,7 @@ fn normalize_identity_path(path: &Path) -> PathBuf {
         owned
     };
     if let Ok(canonical) = std::fs::canonicalize(&absolute) {
-        #[cfg(target_os = "windows")]
         return strip_windows_verbatim_prefix(&canonical);
-        #[cfg(not(target_os = "windows"))]
-        return canonical;
     }
 
     let mut cleaned = PathBuf::new();
@@ -174,7 +126,6 @@ fn normalize_identity_path(path: &Path) -> PathBuf {
     for component in tail.into_iter().rev() {
         result.push(component);
     }
-    #[cfg(target_os = "windows")]
     let result = strip_windows_verbatim_prefix(&result);
     result
 }
@@ -182,12 +133,8 @@ fn normalize_identity_path(path: &Path) -> PathBuf {
 fn paths_match(a: &Path, b: &Path) -> bool {
     let a = normalize_identity_path(a);
     let b = normalize_identity_path(b);
-    if cfg!(target_os = "windows") {
-        a.to_string_lossy()
-            .eq_ignore_ascii_case(&b.to_string_lossy())
-    } else {
-        a == b
-    }
+    a.to_string_lossy()
+        .eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
 fn default_sandbox_path() -> Option<PathBuf> {
@@ -235,22 +182,8 @@ impl LoginItem {
         let program = std::env::current_exe()
             .and_then(|path| path.canonicalize())
             .map_err(failure)?;
-        #[cfg(target_os = "windows")]
         let program = strip_windows_verbatim_prefix(&program);
-        let directory = if cfg!(target_os = "windows") {
-            PathBuf::new()
-        } else {
-            let home = std::env::home_dir().ok_or_else(|| failure("No home directory"))?;
-            if cfg!(target_os = "macos") {
-                home.join("Library/LaunchAgents")
-            } else {
-                std::env::var_os("XDG_CONFIG_HOME")
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute())
-                    .unwrap_or_else(|| home.join(".config"))
-                    .join("autostart")
-            }
-        };
+        let directory = PathBuf::new();
         Ok(Self {
             name: scoped_login_item_name(channel, profile),
             program,
@@ -262,12 +195,7 @@ impl LoginItem {
     }
 
     fn path_for(&self, name: &str) -> PathBuf {
-        let extension = if cfg!(target_os = "macos") {
-            "plist"
-        } else {
-            "desktop"
-        };
-        self.directory.join(format!("{name}.{extension}"))
+        self.directory.join(format!("{name}.desktop"))
     }
 
     pub fn path(&self) -> PathBuf {
@@ -303,85 +231,27 @@ impl LoginItem {
     pub fn contents(&self) -> String {
         let command = std::iter::once(self.program.to_string_lossy().into_owned())
             .chain(self.args.iter().cloned());
-        if cfg!(target_os = "macos") {
-            let arguments = command
-                .map(|argument| format!("<string>{}</string>", xml_escape(&argument)))
-                .collect::<String>();
-            format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-                 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-                 <plist version=\"1.0\">\n<dict>\n\
-                 <key>Label</key>\n<string>{}</string>\n\
-                 <key>ProgramArguments</key>\n<array>{arguments}</array>\n\
-                 <key>RunAtLoad</key>\n<true/>\n\
-                 </dict>\n</plist>\n",
-                xml_escape(&self.name)
-            )
-        } else {
-            let exec = command
-                .map(|argument| desktop_quote(&argument))
-                .collect::<Vec<_>>()
-                .join(" ");
-            format!(
-                "[Desktop Entry]\nType=Application\nVersion=1.0\nName={}\nExec={exec}\nStartupNotify=false\nTerminal=false\n",
-                self.name
-            )
-        }
+        let exec = command
+            .map(|argument| desktop_quote(&argument))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(
+            "[Desktop Entry]\nType=Application\nVersion=1.0\nName={}\nExec={exec}\nStartupNotify=false\nTerminal=false\n",
+            self.name
+        )
     }
 
     pub fn set(&self, enabled: bool) -> Result<()> {
-        #[cfg(target_os = "windows")]
-        {
-            windows_autostart::set(
-                &self.name,
-                &self.program,
-                &self.args,
-                enabled,
-                |legacy_program, legacy_args| {
-                    self.legacy_command_matches(legacy_program, legacy_args)
-                },
-            )
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let path = self.path();
-            if enabled {
-                std::fs::create_dir_all(&self.directory).map_err(failure)?;
-                std::fs::write(&path, self.contents()).map_err(failure)?;
-            } else {
-                match std::fs::remove_file(&path) {
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(failure(error));
-                    }
-                    _ => {}
-                }
-            }
-            if self.name != LOGIN_ITEM_PREFIX {
-                let legacy_path = self.path_for(LOGIN_ITEM_PREFIX);
-                if let Ok(contents) = std::fs::read_to_string(&legacy_path) {
-                    let parsed = if cfg!(target_os = "macos") {
-                        parse_plist_program_arguments(&contents)
-                    } else {
-                        parse_desktop_exec(&contents)
-                    };
-                    if let Some((legacy_program, legacy_args)) = parsed
-                        && self.legacy_command_matches(&legacy_program, &legacy_args)
-                    {
-                        match std::fs::remove_file(&legacy_path) {
-                            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                                return Err(failure(error));
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            Ok(())
-        }
+        windows_autostart::set(
+            &self.name,
+            &self.program,
+            &self.args,
+            enabled,
+            |legacy_program, legacy_args| self.legacy_command_matches(legacy_program, legacy_args),
+        )
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
 fn strip_windows_verbatim_prefix(path: &std::path::Path) -> PathBuf {
     let raw = path.to_string_lossy();
     if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
@@ -393,7 +263,6 @@ fn strip_windows_verbatim_prefix(path: &std::path::Path) -> PathBuf {
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
 fn windows_command(program: &std::path::Path, args: &[String]) -> String {
     let program = strip_windows_verbatim_prefix(program);
     let mut parts = Vec::with_capacity(1 + args.len());
@@ -404,7 +273,6 @@ fn windows_command(program: &std::path::Path, args: &[String]) -> String {
     parts.join(" ")
 }
 
-#[cfg(any(target_os = "windows", test))]
 fn windows_quote_always(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
@@ -429,7 +297,6 @@ fn windows_quote_always(text: &str) -> String {
     out
 }
 
-#[cfg(any(target_os = "windows", test))]
 fn windows_quote_arg(arg: &str) -> String {
     if !arg.is_empty() && !arg.chars().any(|c| c == ' ' || c == '\t' || c == '"') {
         arg.to_owned()
@@ -438,7 +305,6 @@ fn windows_quote_arg(arg: &str) -> String {
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
 fn parse_windows_command(cmdline: &str) -> Option<(PathBuf, Vec<String>)> {
     let mut args = Vec::new();
     let mut current = String::new();
@@ -495,7 +361,6 @@ fn parse_windows_command(cmdline: &str) -> Option<(PathBuf, Vec<String>)> {
     Some((program, iter.collect()))
 }
 
-#[cfg(target_os = "windows")]
 mod windows_autostart {
     use std::path::Path;
 
@@ -567,6 +432,7 @@ mod windows_autostart {
     }
 }
 
+#[allow(dead_code)]
 fn xml_escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -574,7 +440,7 @@ fn xml_escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-#[cfg(any(not(target_os = "windows"), test))]
+#[allow(dead_code)]
 fn xml_unescape(text: &str) -> String {
     text.replace("&quot;", "\"")
         .replace("&gt;", ">")
@@ -582,7 +448,7 @@ fn xml_unescape(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
-#[cfg(any(not(target_os = "windows"), test))]
+#[allow(dead_code)]
 fn parse_plist_program_arguments(contents: &str) -> Option<(PathBuf, Vec<String>)> {
     let (_, after_key) = contents.split_once("<key>ProgramArguments</key>")?;
     let (_, after_array) = after_key.split_once("<array>")?;
@@ -599,7 +465,7 @@ fn parse_plist_program_arguments(contents: &str) -> Option<(PathBuf, Vec<String>
     Some((program, iter.collect()))
 }
 
-#[cfg(any(not(target_os = "windows"), test))]
+#[allow(dead_code)]
 fn parse_desktop_exec(contents: &str) -> Option<(PathBuf, Vec<String>)> {
     let mut in_entry = false;
     let mut exec_raw = None;
@@ -674,6 +540,7 @@ fn parse_desktop_exec(contents: &str) -> Option<(PathBuf, Vec<String>)> {
     Some((program, iter.collect()))
 }
 
+#[allow(dead_code)]
 fn desktop_quote(argument: &str) -> String {
     if !argument.is_empty()
         && argument
@@ -690,62 +557,6 @@ fn desktop_quote(argument: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-#[cfg(target_os = "macos")]
-fn set_show_in_dock(show: bool) -> Result<()> {
-    use objc2::{class, msg_send, runtime::AnyObject};
-    let policy: isize = if show { 0 } else { 1 };
-    let applied = unsafe {
-        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-        let applied: bool = msg_send![app, setActivationPolicy: policy];
-        applied
-    };
-    if applied {
-        Ok(())
-    } else {
-        Err(failure("macOS did not change the Dock visibility."))
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn set_show_in_dock(_: bool) -> Result<()> {
-    Ok(())
-}
-
-fn icon_path(name: &str) -> Result<PathBuf> {
-    let path = crate::platform::package::Resources::current()
-        .ok_or_else(|| failure("No native resources directory"))?
-        .icon(name);
-    if path.is_file() {
-        Ok(path)
-    } else {
-        Err(failure(format!("Icon file not found: {}", path.display())))
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn set_dock_icon(name: &str) -> Result<()> {
-    use objc2::{
-        class, msg_send,
-        rc::{Allocated, Retained},
-        runtime::AnyObject,
-    };
-    let path =
-        std::ffi::CString::new(icon_path(name)?.to_string_lossy().into_owned()).map_err(failure)?;
-    unsafe {
-        let path: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: path.as_ptr()];
-        let allocated: Allocated<AnyObject> = msg_send![class!(NSImage), alloc];
-        let image: Option<Retained<AnyObject>> = msg_send![allocated, initWithContentsOfFile: path];
-        let image = image.ok_or_else(|| failure(format!("Failed to load icon: {name}")))?;
-        super::dock::set_icon(image);
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "macos"))]
-fn set_dock_icon(name: &str) -> Result<()> {
-    icon_path(name).map(|_| ())
-}
-
 fn failure(error: impl ToString) -> ServiceError {
     ServiceError::Failed(error.to_string().into())
 }
@@ -755,21 +566,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn screen_recording_access_is_requested_only_on_explicit_enable() {
-        let key = "capture_shared_screens";
-        assert_eq!(
-            effect(key, &json!(true)),
-            Some(Effect::RequestScreenRecording)
-        );
-        assert_eq!(effect(key, &json!(false)), None);
-        assert!(
-            !KEYS.contains(&key),
-            "startup must not request screen access"
-        );
-    }
 
     #[test]
     fn only_boolean_toggles_have_side_effects() {
@@ -781,49 +577,9 @@ mod tests {
             effect("show_tray_icon", &json!(false)),
             Some(Effect::ShowTrayIcon(false))
         );
-        assert_eq!(
-            effect("show_app_in_dock", &json!(false)),
-            cfg!(target_os = "macos").then_some(Effect::ShowInDock(false))
-        );
+        assert_eq!(effect("show_app_in_dock", &json!(false)), None);
         assert_eq!(effect("autostart", &json!("yes")), None);
-        assert_eq!(
-            dock_icon("stable", "system", true),
-            Effect::DockIcon("stable-dark")
-        );
-        assert_eq!(
-            dock_icon("anagram", "light", true),
-            Effect::DockIcon("anagram")
-        );
-        assert_eq!(
-            dock_icon("walnut", "dark", false),
-            Effect::DockIcon("walnut")
-        );
         assert_eq!(effect("use_24_hour_time", &json!(true)), None);
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    #[test]
-    fn login_item_is_written_and_removed_in_its_directory() {
-        let directory = tempfile::tempdir().unwrap();
-        let item = LoginItem {
-            name: "Anarlog Native Preview".into(),
-            program: "/Applications/A & B.app/Contents/MacOS/desktop-gpui".into(),
-            args: vec!["--profile".into(), "/tmp/my profile".into()],
-            directory: directory.path().join("agents"),
-            channel: None,
-            profile: None,
-        };
-        item.set(true).unwrap();
-        let written = std::fs::read_to_string(item.path()).unwrap();
-        if cfg!(target_os = "macos") {
-            assert!(written.contains("<string>/Applications/A &amp; B.app/Contents/MacOS/desktop-gpui</string><string>--profile</string><string>/tmp/my profile</string>"));
-            assert!(written.contains("<key>RunAtLoad</key>\n<true/>"));
-        } else {
-            assert!(written.contains("Exec=\"/Applications/A & B.app/Contents/MacOS/desktop-gpui\" --profile \"/tmp/my profile\""));
-        }
-        item.set(false).unwrap();
-        assert!(!item.path().exists());
-        item.set(false).unwrap();
     }
 
     #[test]
@@ -951,37 +707,6 @@ mod tests {
             ))
         );
 
-        #[cfg(not(target_os = "windows"))]
-        {
-            legacy_a.set(true).unwrap();
-            assert!(legacy_a.path().exists());
 
-            item_b.set(false).unwrap();
-            item_stable.set(false).unwrap();
-            assert!(legacy_a.path().exists());
-
-            item_a.set(true).unwrap();
-            assert!(item_a.path().exists());
-            assert!(!legacy_a.path().exists());
-
-            legacy_a.set(true).unwrap();
-            item_a.set(false).unwrap();
-            assert!(!item_a.path().exists());
-            assert!(!legacy_a.path().exists());
-
-            let legacy_stable = LoginItem {
-                name: LOGIN_ITEM_PREFIX.into(),
-                program: program.clone(),
-                args: Vec::new(),
-                directory: agents,
-                channel: Some(Channel::Stable),
-                profile: None,
-            };
-            legacy_stable.set(true).unwrap();
-            item_staging.set(false).unwrap();
-            assert!(legacy_stable.path().exists());
-            item_stable.set(false).unwrap();
-            assert!(!legacy_stable.path().exists());
-        }
     }
 }

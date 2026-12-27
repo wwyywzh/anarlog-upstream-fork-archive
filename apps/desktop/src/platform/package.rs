@@ -76,62 +76,31 @@ const BUNDLE_TYPE_PREFIX: &str = "__TAURI_BUNDLE_TYPE_VAR_";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BundleType {
-    App,
-    Deb,
-    Rpm,
-    AppImage,
     Nsis,
     Msi,
 }
 
 pub fn bundle_type() -> Option<BundleType> {
     let marker = unsafe { std::ptr::read_volatile(&raw const BUNDLE_TYPE) };
-    bundle_type_of(marker, cfg!(target_os = "macos"))
+    bundle_type_of(marker)
 }
 
-fn bundle_type_of(marker: &str, macos: bool) -> Option<BundleType> {
+fn bundle_type_of(marker: &str) -> Option<BundleType> {
     match marker.strip_prefix(BUNDLE_TYPE_PREFIX) {
-        Some("DEB") => Some(BundleType::Deb),
-        Some("RPM") => Some(BundleType::Rpm),
-        Some("APP") => Some(BundleType::AppImage),
         Some("NSS") => Some(BundleType::Nsis),
         Some("MSI") => Some(BundleType::Msi),
-        _ => macos.then_some(BundleType::App),
+        _ => None,
     }
 }
 
 pub fn launch_executable() -> std::io::Result<PathBuf> {
-    if bundle_type() == Some(BundleType::AppImage)
-        && let Some(appimage) = std::env::var_os("APPIMAGE")
-    {
-        return Ok(PathBuf::from(appimage));
-    }
     std::env::current_exe()
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Os {
-    MacOs,
-    Linux,
-    Windows,
-}
-
-impl Os {
-    pub const CURRENT: Self = if cfg!(target_os = "macos") {
-        Self::MacOs
-    } else if cfg!(windows) {
-        Self::Windows
-    } else {
-        Self::Linux
-    };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resources {
     dir: PathBuf,
     executables: PathBuf,
-    os: Os,
-    sources: bool,
 }
 
 impl Resources {
@@ -141,8 +110,6 @@ impl Resources {
             return Some(Self {
                 executables: dir.clone(),
                 dir,
-                os: Os::CURRENT,
-                sources: false,
             });
         }
         let exe = std::env::current_exe().ok()?;
@@ -150,62 +117,17 @@ impl Resources {
             return Some(Self {
                 dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/resources"),
                 executables: exe.parent()?.to_owned(),
-                os: Os::CURRENT,
-                sources: true,
             });
         }
         Self::installed(&exe)
     }
 
     pub fn installed(exe: &Path) -> Option<Self> {
-        Self::packaged(
-            Os::CURRENT,
-            exe,
-            channel().map(Channel::product_name),
-            std::env::var_os("APPDIR").map(PathBuf::from),
-        )
-    }
-
-    pub fn packaged(
-        os: Os,
-        exe: &Path,
-        product: Option<&str>,
-        appdir: Option<PathBuf>,
-    ) -> Option<Self> {
         let executables = exe.parent()?.to_owned();
-        let dir = match os {
-            Os::MacOs => executables.parent()?.join("Resources"),
-            Os::Windows => executables.clone(),
-            Os::Linux => match product {
-                None => executables.clone(),
-                Some(product) => {
-                    let lib = Path::new("lib").join(product);
-                    let beside = executables.parent()?.join(&lib);
-                    if beside.is_dir() {
-                        beside
-                    } else {
-                        appdir
-                            .unwrap_or_else(|| PathBuf::from("/"))
-                            .join("usr")
-                            .join(lib)
-                    }
-                }
-            },
-        };
         Some(Self {
-            dir,
+            dir: executables.clone(),
             executables,
-            os,
-            sources: false,
         })
-    }
-
-    pub fn icon(&self, name: &str) -> PathBuf {
-        if self.sources {
-            self.dir.join(name).join("AppIcon.icns")
-        } else {
-            self.dir.join("icons").join(format!("{name}.icns"))
-        }
     }
 
     pub fn notification_icons(&self) -> PathBuf {
@@ -213,11 +135,7 @@ impl Resources {
     }
 
     pub fn executable(&self, name: &str) -> PathBuf {
-        self.executables.join(if self.os == Os::Windows {
-            format!("{name}.exe")
-        } else {
-            name.to_owned()
-        })
+        self.executables.join(format!("{name}.exe"))
     }
 }
 
@@ -243,12 +161,11 @@ mod tests {
             .count();
         assert_eq!(copies, 1, "the bundler patches the first copy it finds");
 
-        let patched = |kind: &str| bundle_type_of(&format!("{BUNDLE_TYPE_PREFIX}{kind}"), false);
-        assert_eq!(patched("DEB"), Some(BundleType::Deb));
-        assert_eq!(patched("APP"), Some(BundleType::AppImage));
+        let patched = |kind: &str| bundle_type_of(&format!("{BUNDLE_TYPE_PREFIX}{kind}"));
+        assert_eq!(patched("DEB"), None);
+        assert_eq!(patched("APP"), None);
         assert_eq!(patched("NSS"), Some(BundleType::Nsis));
         assert_eq!(patched("MSI"), Some(BundleType::Msi));
         assert_eq!(patched("UNK"), None);
-        assert_eq!(bundle_type_of(&marker, true), Some(BundleType::App));
     }
 }

@@ -649,13 +649,6 @@ fn apply_stored_preferences_waits_for_starting_runtime(cx: &mut gpui::TestAppCon
         effects.contains(&Effect::LaunchAtLogin(true)),
         "stored autostart side effect was not applied: {effects:?}"
     );
-    #[cfg(target_os = "macos")]
-    assert!(
-        effects.contains(&crate::platform::system_settings::dock_icon(
-            "default", "dark", false
-        )),
-        "stored dark theme did not configure dark dock icon: {effects:?}"
-    );
     block_on(runtime.shutdown()).unwrap();
 }
 

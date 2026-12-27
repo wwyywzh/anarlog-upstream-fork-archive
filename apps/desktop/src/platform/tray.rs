@@ -185,11 +185,6 @@ fn icon_bytes(icon: TrayIcon) -> &'static [u8] {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn icon_as_template(icon: TrayIcon) -> bool {
-    !matches!(icon, TrayIcon::Degraded)
-}
-
 fn failure(error: impl std::fmt::Display) -> ServiceError {
     ServiceError::Failed(error.to_string().into())
 }
@@ -313,35 +308,10 @@ pub trait TrayAdapter {
 #[derive(Default)]
 struct Menus {
     attached: Option<LiveMenu>,
-    #[cfg(target_os = "macos")]
-    pending: Option<(tray_icon::TrayIcon, tray_icon::menu::Menu, LiveMenu)>,
 }
 
 thread_local! {
     static MENUS: std::cell::RefCell<Menus> = std::cell::RefCell::new(Menus::default());
-}
-
-#[cfg(target_os = "macos")]
-fn restore_position(icon: &tray_icon::TrayIcon) {
-    use objc2::{
-        class, msg_send,
-        runtime::{AnyObject, Bool},
-    };
-    let Some(item) = icon.ns_status_item() else {
-        return;
-    };
-    let item = objc2::rc::Retained::as_ptr(&item) as *mut AnyObject;
-    let string = |text: &str| -> *mut AnyObject {
-        let text = std::ffi::CString::new(text).expect("no NUL in the tray ID");
-        unsafe { msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()] }
-    };
-    unsafe {
-        let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
-        let visible = string(&format!("NSStatusItem Visible {TRAY_ID}"));
-        let _: () = msg_send![defaults, removeObjectForKey: visible];
-        let _: () = msg_send![item, setAutosaveName: string(TRAY_ID)];
-        let _: () = msg_send![item, setVisible: Bool::YES];
-    }
 }
 
 pub struct NativeTray {
@@ -350,81 +320,20 @@ pub struct NativeTray {
     visible: Cell<bool>,
 }
 
-#[cfg(any(target_os = "linux", test))]
-const LINUX_APPINDICATOR_LIBRARIES: &[&str] = &[
-    "libayatana-appindicator3.so.1",
-    "libappindicator3.so.1",
-    "libayatana-appindicator3.so",
-    "libappindicator3.so",
-];
-
-#[cfg(any(target_os = "linux", test))]
-fn has_linux_tray_backend<F>(mut probe: F) -> bool
-where
-    F: FnMut(&'static str) -> bool,
-{
-    LINUX_APPINDICATOR_LIBRARIES.iter().any(|name| probe(name))
-}
-
 impl NativeTray {
     pub fn new() -> Result<Self> {
-        #[cfg(target_os = "linux")]
-        {
-            Self::new_with_linux_probe(|name| unsafe { libloading::Library::new(name) }.is_ok())
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            Self::build_native()
-        }
-    }
-
-    #[cfg(any(target_os = "linux", test))]
-    fn new_with_linux_probe<F>(probe: F) -> Result<Self>
-    where
-        F: FnMut(&'static str) -> bool,
-    {
-        if !has_linux_tray_backend(probe) {
-            return Err(ServiceError::Unsupported(
-                "system tray requires libayatana-appindicator3 or libappindicator3".into(),
-            ));
-        }
         Self::build_native()
     }
 
     fn build_native() -> Result<Self> {
-        #[cfg(target_os = "linux")]
-        gtk::init().map_err(failure)?;
         let builder = tray_icon::TrayIconBuilder::new()
             .with_id(TRAY_ID)
             .with_tooltip("Anarlog")
-            .with_menu_on_left_click(!cfg!(target_os = "windows"));
+            .with_menu_on_left_click(false);
         let icon = native_icon(TrayIcon::Default)?;
-        #[cfg(target_os = "macos")]
-        let builder = builder.with_icon_templated(icon);
-        #[cfg(not(target_os = "macos"))]
         let builder = builder.with_icon(icon);
-        #[cfg(target_os = "linux")]
-        let builder = builder.with_menu(Box::new(tray_icon::menu::Menu::new()));
         let icon = builder.build().map_err(failure)?;
         tray_icon::menu::MenuEvent::set_event_handler(Some(Arc::new(menu_event)));
-        #[cfg(target_os = "macos")]
-        restore_position(&icon);
-        #[cfg(target_os = "macos")]
-        tray_icon::TrayIconEvent::set_event_handler(Some(|event| {
-            if let tray_icon::TrayIconEvent::Click {
-                button_state: tray_icon::MouseButtonState::Down,
-                ..
-            } = event
-            {
-                MENUS.with(|menus| {
-                    let mut menus = menus.borrow_mut();
-                    if let Some((icon, menu, live)) = menus.pending.take() {
-                        icon.set_menu(Some(Box::new(menu)));
-                        menus.attached = Some(live);
-                    }
-                });
-            }
-        }));
         Ok(Self {
             icon,
             model: None,
@@ -437,9 +346,7 @@ impl NativeTray {
         if self.visible.get() != visible && self.icon.set_visible(visible).is_ok() {
             self.visible.set(visible);
         }
-        #[allow(unused_mut)]
         let mut actions = Vec::new();
-        #[cfg(target_os = "windows")]
         for event in tray_icon::TrayIconEvent::receiver().try_iter().take(64) {
             if matches!(
                 event,
@@ -474,55 +381,28 @@ impl TrayAdapter for NativeTray {
             MENUS.with(|menus| -> Result<()> {
                 let mut menus = menus.borrow_mut();
                 let menus = &mut *menus;
-                let attached = menus
+                let current = menus
                     .attached
                     .as_mut()
                     .is_some_and(|live| live.refresh(&model.items));
-                #[cfg(target_os = "macos")]
-                let current = match &mut menus.pending {
-                    Some((_, _, live)) => live.refresh(&model.items),
-                    None => attached,
-                };
-                #[cfg(not(target_os = "macos"))]
-                let current = attached;
                 if current {
                     return Ok(());
                 }
                 let (menu, live) = native_menu(&model.items)?;
-                #[cfg(target_os = "macos")]
-                if menus.attached.is_some() {
-                    menus.pending = Some((self.icon.clone(), menu, live));
-                    return Ok(());
-                }
                 self.icon.set_menu(Some(Box::new(menu)));
                 menus.attached = Some(live);
                 Ok(())
             })?;
         }
         if previous.map(|previous| &previous.title) != Some(&model.title) {
-            #[cfg(target_os = "windows")]
-            {
-                let tooltip = match model.title.as_deref() {
-                    Some(title) if !title.is_empty() => format!("Anarlog — {title}"),
-                    _ => "Anarlog".to_string(),
-                };
-                let _ = self.icon.set_tooltip(Some(tooltip));
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                self.icon
-                    .set_title(Some(model.title.as_deref().unwrap_or("")));
-            }
+            let tooltip = match model.title.as_deref() {
+                Some(title) if !title.is_empty() => format!("Anarlog — {title}"),
+                _ => "Anarlog".to_string(),
+            };
+            let _ = self.icon.set_tooltip(Some(tooltip));
         }
         if previous.map(|previous| previous.icon) != Some(model.icon) {
             let icon = native_icon(model.icon)?;
-            #[cfg(target_os = "macos")]
-            let result = if icon_as_template(model.icon) {
-                self.icon.set_icon_templated(Some(icon))
-            } else {
-                self.icon.set_icon(Some(icon))
-            };
-            #[cfg(not(target_os = "macos"))]
             let result = self.icon.set_icon(Some(icon));
             result.map_err(failure)?;
         }
@@ -531,18 +411,7 @@ impl TrayAdapter for NativeTray {
     }
 }
 
-pub fn pump_native_events() {
-    #[cfg(target_os = "linux")]
-    if gtk::is_initialized_main_thread() {
-        for _ in 0..64 {
-            if !gtk::events_pending() {
-                break;
-            }
-            gtk::main_iteration_do(false);
-        }
-    }
-}
-
+pub fn pump_native_events() {}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -565,22 +434,6 @@ mod tests {
         let model = TrayModel::new(&recording, 600.);
         assert_eq!(model.icon, TrayIcon::Recording(2));
         assert_eq!(action_for(&model, "anlg_tray_start"), None);
-    }
-
-    #[test]
-    fn linux_tray_backend_probe_checks_all_appindicator_candidates() {
-        let mut probed = Vec::new();
-        assert!(matches!(
-            NativeTray::new_with_linux_probe(|name| {
-                probed.push(name);
-                false
-            }),
-            Err(ServiceError::Unsupported(_))
-        ));
-        assert_eq!(probed, LINUX_APPINDICATOR_LIBRARIES);
-        assert!(has_linux_tray_backend(|name| {
-            name == "libappindicator3.so.1"
-        }));
     }
 
     #[test]
@@ -611,32 +464,5 @@ mod tests {
         );
     }
 
-    #[test]
-    fn macos_template_mode_matches_tray_icon_assets() {
-        let icons = [
-            TrayIcon::Default,
-            TrayIcon::Degraded,
-            TrayIcon::Recording(0),
-            TrayIcon::Recording(1),
-            TrayIcon::Recording(2),
-        ];
-        for icon in icons {
-            let image = image::load_from_memory(icon_bytes(icon))
-                .expect("embedded tray icon PNG should decode")
-                .into_rgba8();
-            let has_color = image.pixels().any(|pixel| {
-                let [r, g, b, a] = pixel.0;
-                a > 0 && r.max(g).max(b) - r.min(g).min(b) > 5
-            });
-            assert_eq!(
-                icon_as_template(icon),
-                !has_color,
-                "macOS template mode for {icon:?} should match whether its asset is monochrome"
-            );
-            assert!(native_icon(icon).is_ok());
-        }
-        assert!(icon_as_template(TrayIcon::Default));
-        assert!(icon_as_template(TrayIcon::Recording(0)));
-        assert!(!icon_as_template(TrayIcon::Degraded));
-    }
+
 }
